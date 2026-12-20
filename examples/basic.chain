@@ -1,0 +1,2 @@
+i32 (xor (xor x y) y) = (xor x (xor y y)) = x
+i32 (add x 0) = x

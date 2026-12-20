@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Compile a Zig object, a single Rust crate, or LLVM IR through one LLVM pipeline.
+set -euo pipefail
+dir=$(cd "$(dirname "$0")/.." && pwd)
+if (( $# < 3 )); then
+    echo 'usage: irforge-obj zig|rust|ir INPUT OUTPUT.o [frontend flags...]' >&2
+    exit 2
+fi
+mode=$1; src=$2; out=$3; shift 3
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+bc=$tmp/raw.bc
+case $mode in
+  zig) "${ZIG:-zig}" build-obj -fllvm -Ofast "$src" "$@" -fno-emit-bin --verbose-llvm-bc="$bc" ;;
+  rust) "${RUSTC:-rustc}" "$src" --crate-type=lib -Copt-level=3 -Cno-prepopulate-passes -Ccodegen-units=1 "$@" --emit="llvm-bc=$bc" ;;
+  ir) bc=$src; if (( $# )); then echo 'ir takes no frontend flags' >&2; exit 2; fi ;;
+  *) echo "unknown mode $mode" >&2; exit 2 ;;
+esac
+test -s "$bc"
+llvm=$(cat "$dir/build/llvm-bin")
+case ${IRFORGE_PIPELINE:-extend} in
+  extend) "$dir/bin/clang" -Wno-override-module -O3 -c -x ir "$bc" -o "$out" ;;
+  llvm|replace)
+    if [[ $IRFORGE_PIPELINE = llvm ]]; then
+        "$llvm/opt" -O3 "$bc" -o "$tmp/optimized.bc"
+    else
+        IRFORGE_CHAIN=${IRFORGE_CHAIN:-/dev/null} "$llvm/opt" -load-pass-plugin="$dir/build/IRForge.so" -passes=irforge "$bc" -o "$tmp/optimized.bc"
+    fi
+    "$llvm/llc" -O3 -filetype=obj "$tmp/optimized.bc" -o "$out" ;;
+  *) echo "IRFORGE_PIPELINE must be extend, replace or llvm" >&2; exit 2 ;;
+esac

@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+import {readFileSync, mkdtempSync, rmSync} from "node:fs"
+import {tmpdir} from "node:os"
+import {join} from "node:path"
+import {execFileSync} from "node:child_process"
+const data = readFileSync(0, "utf8")
+const dir = mkdtempSync(join(tmpdir(), "irforge-neon-"))
+try {
+  const result = execFileSync("agy", [
+    "--model", "gemini-4-neon-high", "--mode", "plan", "--sandbox",
+    "--disable-slash-commands", "--print-timeout", "180s", "--print", data
+  ], {cwd: dir, encoding: "utf8", timeout: 190000})
+  console.log(JSON.stringify(JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))))
+} finally {
+  rmSync(dir, {recursive: true, force: true})
+}

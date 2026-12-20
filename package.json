@@ -1,0 +1,12 @@
+{
+  "name": "irforge",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": { "test": "make test", "demo": "make && node forge.mjs --agent examples/propose.mjs --rounds 3 examples/mix.ll" },
+  "dependencies": {
+    "@smthrs/flows": "1.0.0-rc.28",
+    "@smthrs/platform-node": "1.0.0-rc.28",
+    "effect": "4.1.1"
+  }
+}

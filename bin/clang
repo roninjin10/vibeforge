@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir=$(cd "$(dirname "$0")/.." && pwd)
+llvm=$(cat "$dir/build/llvm-bin")
+if [[ -z ${IRFORGE_CHAIN:-} ]]; then exec "$llvm/clang" "$@"; fi
+exec "$llvm/clang" -fpass-plugin="$dir/build/IRForge.so" "$@"
