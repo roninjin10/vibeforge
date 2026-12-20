@@ -15,7 +15,7 @@ import { join, resolve, dirname, relative } from "node:path"
 import { parseArgs, isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
 import { project } from "./project.mjs"
-import { workflow, digest, fileHash } from "./flow.mjs"
+import { workflow, digest, fileHash } from "./cache.mjs"
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -31,6 +31,7 @@ const { values: o, positionals } = parseArgs({
     cases: { type: "string" },
     test: { type: "string" },
     "allow-tested": { type: "boolean" },
+    incremental: { type: "string" },
     bench: { type: "boolean" },
   },
 })
@@ -57,24 +58,25 @@ const cmd = (exe, args, opts = {}) => {
 }
 const start = performance.now()
 if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
-const info = await project(entry, config, o.kernel)
+const frontend = { reused: false }
+const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend })
 const { emitAssembly, prove, cost, validate, simplify } = o.kernel ? await import("./native.mjs") : {}
 if (o.kernel) validate(info.expr)
 const outputs = [out, out + ".json"]
 if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
   throw Error("refusing to overwrite a compiler input")
-const arch = cmd(bun, ["-e", "console.log(process.arch)"]).trim()
+const [arch, bunVersion, revision] = cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
 if (arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
 const toolchain = [
   process.platform,
   process.version,
-  cmd(bun, ["--revision"]).trim(),
+  bunVersion + "+" + revision,
   ...(o.kernel ? [cmd("clang", ["--version"]), cmd(process.env.VIBE_Z3 ?? "z3", ["--version"])] : []),
 ]
 const version = digest(
   JSON.stringify([
     toolchain,
-    ...["build.mjs", "flow.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "driver.c"] : [])].map((f) =>
+    ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "driver.c"] : [])].map((f) =>
       fileHash(join(here, f)),
     ),
   ]),
@@ -130,9 +132,9 @@ function measure(path) {
   return times.sort((a, b) => a - b)[2]
 }
 
-function* runtime(cache, artifact) {
+async function runtime(cache, artifact) {
   if (!o.bench || !inputs.length) return null
-  return yield* cache("benchmark", [artifact.id, suiteKey, inputs], () => measure(artifact.path))
+  return await cache("benchmark", [artifact.id, suiteKey, inputs], () => measure(artifact.path))
 }
 
 function bundle(modules, flags) {
@@ -168,11 +170,12 @@ function bundle(modules, flags) {
   )
   return output
 }
-function* compile(cache, expr, modules, flags, prebuilt) {
+async function compile(cache, expr, modules, flags, prebuilt) {
   const assembly = expr !== undefined ? emitAssembly(expr) : undefined
   const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
   const source = assembly ?? read(js)
   const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
+  let built
   function build() {
     const t = performance.now()
     if (assembly) {
@@ -197,11 +200,12 @@ function* compile(cache, expr, modules, flags, prebuilt) {
     const id = fileHash(staged),
       path = join(blobDir, id)
     renameSync(staged, path)
+    built = id
     return { id, compileMs, bytes: statSync(path).size, backend: key.kind }
   }
-  const receipt = yield* cache(key.kind, key, build)
+  const receipt = await cache(key.kind, key, build)
   let path = join(blobDir, receipt.id)
-  if (!existsSync(path) || fileHash(path) !== receipt.id) {
+  if (built !== receipt.id && (!existsSync(path) || fileHash(path) !== receipt.id)) {
     // Rehydrate an evicted or damaged artifact from the current validated inputs.
     const repaired = build()
     path = join(blobDir, repaired.id)
@@ -209,15 +213,15 @@ function* compile(cache, expr, modules, flags, prebuilt) {
   }
   return { path, ...receipt }
 }
-function* transform(cache, passes) {
+async function transform(cache, passes) {
   if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
   let expr = info.expr
-  const modules = structuredClone(info.modules),
+  const modules = allowEdits ? structuredClone(info.modules) : info.modules,
     flags = [],
     evidence = []
   for (const pass of passes) {
     if (pass?.kind === "expr" && expr !== undefined) {
-      const result = yield* cache("proof", [expr, pass.value], () => prove(expr, pass.value))
+      const result = await cache("proof", [expr, pass.value], () => prove(expr, pass.value))
       if (!result.ok) throw Error("unproved transformation: " + result.reason)
       expr = pass.value
       evidence.push("int32 equivalence")
@@ -231,7 +235,7 @@ function* transform(cache, passes) {
         m.js.split(pass.before).length !== 2
       )
         throw Error("edit must match exactly once")
-      m.js = yield* cache("edit", [digest(m.js), pass], () => m.js.replace(pass.before, () => pass.after))
+      m.js = await cache("edit", [digest(m.js), pass], () => m.js.replace(pass.before, () => pass.after))
       evidence.push("suite and differential tests only")
     } else if (["trim", "minify"].includes(pass?.kind) && !o.kernel && inputs.length) {
       if (flags.includes(pass.kind)) throw Error("duplicate option")
@@ -242,38 +246,38 @@ function* transform(cache, passes) {
   if (expr !== undefined) {
     const folded = simplify(expr)
     if (!isDeepStrictEqual(expr, folded)) {
-      const result = yield* cache("proof", [expr, folded], () => prove(expr, folded))
+      const result = await cache("proof", [expr, folded], () => prove(expr, folded))
       if (!result.ok) throw Error("backend simplification unproved: " + result.reason)
       expr = folded
     }
   }
   return { expr, modules, flags, evidence }
 }
-function* main(cache, stats) {
+async function main(cache, stats) {
   const original = bundle(info.modules, [])
   const expected = runCases(bun, [original])
   if (expected.some(([status]) => status !== 0)) throw Error("original program failed a differential case")
 
-  const control = yield* compile(cache, undefined, info.modules, [], original)
+  const control = await compile(cache, undefined, info.modules, [], original)
   function verify(path) {
     compare(runCases(path, []), expected)
     if (test) cmd(test, [path], { cwd: root })
   }
   verify(control.path)
-  control.runtimeMs = yield* runtime(cache, control)
-  function* evaluate(chain) {
-    const { expr, modules, flags, evidence } = yield* transform(cache, chain)
-    const result = !chain.length && !o.kernel ? control : yield* compile(cache, expr, modules, flags)
+  control.runtimeMs = await runtime(cache, control)
+  async function evaluate(chain) {
+    const { expr, modules, flags, evidence } = await transform(cache, chain)
+    const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
     if (result.id !== control.id) verify(result.path)
     return {
       ...result,
       chain,
       evidence,
       cost: expr === undefined ? null : cost(expr),
-      runtimeMs: yield* runtime(cache, result),
+      runtimeMs: await runtime(cache, result),
     }
   }
-  let best = yield* evaluate(seed)
+  let best = await evaluate(seed)
   const history = []
   const publicInfo = ({ path, ...metrics }) => metrics
   for (let round = 1; round <= rounds; round++) {
@@ -289,7 +293,7 @@ function* main(cache, stats) {
     }
     const fable = o.agent === "fable"
     const agent = fable ? "claude" : resolve(o.agent)
-    const answer = yield* cache("agent", [request, suiteKey, fable ? "fable" : fileHash(agent)], () => {
+    const answer = await cache("agent", [request, suiteKey, fable ? "fable" : fileHash(agent)], () => {
       const raw = cmd(
         agent,
         fable
@@ -316,7 +320,7 @@ function* main(cache, stats) {
     let chain
     try {
       chain = JSON.parse(answer.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
-      const next = yield* evaluate(chain)
+      const next = await evaluate(chain)
       const cheaperChain = next.id === best.id && chain.length < best.chain.length
       const better =
         cheaperChain ||
@@ -343,6 +347,7 @@ function* main(cache, stats) {
     cases: inputs.length,
     suite: !!test,
     history,
+    frontend,
     cache: stats,
     elapsedMs: performance.now() - start,
   }

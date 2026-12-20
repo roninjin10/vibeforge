@@ -119,11 +119,35 @@ Smithers persists proofs, edits, proposals, backend receipts and timed runs
 under `.irforge/vibe` beside the project config, or `--state DIR`.
 Artifacts are content-addressed and checked on reuse. Restart with the same
 command or increase the round count. Use `--trial ID` for fresh agent and
-benchmark samples. The frontend checks the current program and rebundles
+benchmark samples. By default the frontend checks the current program and rebundles
 dependencies on every invocation. This avoids stale plugin or npm inputs.
 An unchanged bundle, assembly fragment or proof obligation can reuse a
 completed step. Supplied correctness cases and suites run again on every build.
 Use separate state directories for concurrent jobs.
+
+## Incremental builds
+
+Smithers runs every new action. The last successful build also keeps a
+checksummed receipt index under the trusted state directory. A full hit
+bypasses Smithers startup. A partial hit consults the durable database for
+missing steps. Reports separate index hits (`cache.replayed`) from actions
+that actually ran (`cache.executed`). Clearing the index is safe.
+
+Add `--incremental TOOLCHAIN_ID` for deterministic projects with pinned
+tooling. This also caches the checked compilation object. The compiler
+replays the TypeScript host's reads, failed lookups, directory globs and
+realpath queries. It checks language config files, plugin entry files and
+source package scopes. A mismatch triggers a fresh check. Inspect
+`frontend.reused` in the report. Bundling, artifact verification, differential
+cases and the supplied test command still run on every invocation.
+
+The ID is your assertion that any remaining inputs are unchanged. Include
+the installed dependency lock digest and any environment or additional
+files plugins read outside the compiler host. Change the ID when those
+inputs or transitive plugin implementations change. Omit this option for
+impure plugins or untracked inputs. Only use your own trusted cache.
+Run `node vibe/bench-build.mjs build/vibe-test /path/to/prior/vibe` to
+compare process wall times with a prior checkout that has dependencies installed.
 
 ## Native expression contract
 

@@ -1,15 +1,9 @@
 import { Action, Flow, Interpreter } from "@smthrs/flows"
 import { NodeRuntime } from "@smthrs/platform-node"
-import { Cause, Effect, Exit, Layer, References, Schema } from "effect"
-import { createHash } from "node:crypto"
-import { readFileSync, mkdirSync } from "node:fs"
+import { Cause, Effect, Exit, Layer, ManagedRuntime, References, Schema } from "effect"
 import { join } from "node:path"
 
-export const digest = (x) => createHash("sha256").update(x).digest("hex")
-export const fileHash = (path) => digest(readFileSync(path))
-export function workflow(state, version, body) {
-  mkdirSync(state, { recursive: true })
-  const stats = { calls: 0, executed: [] }
+export function openStore(state, version, stats) {
   // The compiler owns the content-addressed artifact store. Smithers persists
   // small receipts instead of copying a full runtime into every history row.
   const pending = new Map()
@@ -44,23 +38,23 @@ export function workflow(state, version, body) {
     { filename: join(state, "vibe.db"), workspaceRoot: state, owner: { hostId: "vibe-" + process.pid } },
     flows,
   )
-  function* cached(kind, input, compute) {
-    const key = digest(JSON.stringify([kind, input]))
-    stats.calls++
-    pending.set(key, compute)
-    try {
-      const result = yield* Effect.exit(run.execute({ kind, key }))
-      if (Exit.isFailure(result)) throw Error(Cause.pretty(result.cause))
-      return JSON.parse(result.value)
-    } finally {
-      pending.delete(key)
-    }
+  const runtime = ManagedRuntime.make(host.pipe(Layer.provide(Layer.succeed(References.MinimumLogLevel, "Warn"))))
+  return {
+    async get(kind, key, compute) {
+      pending.set(key, compute)
+      try {
+        const result = await runtime.runPromiseExit(
+          run.execute({ kind, key }).pipe(
+            Effect.provideService(References.MinimumLogLevel, "Warn"),
+            Effect.scoped,
+          ),
+        )
+        if (Exit.isFailure(result)) throw Error(Cause.pretty(result.cause))
+        return result.value
+      } finally {
+        pending.delete(key)
+      }
+    },
+    dispose: () => runtime.dispose(),
   }
-  return Effect.runPromise(
-    Effect.gen(() => body(cached, stats)).pipe(
-      Effect.provide(host),
-      Effect.provideService(References.MinimumLogLevel, "Warning"),
-      Effect.scoped,
-    ),
-  )
 }

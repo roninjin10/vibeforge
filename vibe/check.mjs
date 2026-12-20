@@ -34,13 +34,27 @@ try {
     cpSync(join(fixtures, name), path(name), { recursive: true })
     cpSync(join(fixtures, "tsconfig.json"), path(name + "/tsconfig.json"))
   }
-  const kernel = ["--kernel", "main"],
+  const kernel = ["--kernel", "main", "--incremental", "pinned"],
     chain = [...kernel, "--passes", join(fixtures, "passes.json")]
   const first = compile("stock", chain)
   assert.equal(first.winner.backend, "x86")
   assert.deepEqual(first.winner.evidence, ["int32 equivalence", "int32 equivalence"])
   assert.equal(run("stock", ["35", "2147483647"]), "42\n-2147483642")
-  assert.deepEqual(compile("stock", chain).cache.executed, [])
+  const warm = compile("stock", chain)
+  assert.deepEqual(warm.cache.executed, [])
+  assert.equal(warm.cache.calls, warm.cache.replayed)
+  assert.equal(warm.frontend.reused, true)
+  assert.equal(compile("stock", ["--kernel", "main"]).frontend.reused, false)
+  const extra = path("stock/extra.ts")
+  writeFileSync(extra, 'const bad: string = 1')
+  assert.match(compile("stock", chain, true), /not assignable/)
+  writeFileSync(extra, 'type Good = string')
+  assert.equal(compile("stock", chain).frontend.reused, false)
+  const config = path("stock/tsconfig.json")
+  const original = readFileSync(config, "utf8")
+  writeFileSync(config, '{"compilerOptions":{"noSuchOption":true}}')
+  assert.match(compile("stock", chain, true), /noSuchOption/)
+  writeFileSync(config, original)
   writeFileSync(path("wrong.json"), '[{"kind":"expr","value":1}]')
   assert.match(compile("stock", [...kernel, "--passes", path("wrong.json")], true), /unproved/)
   assert.equal(run("stock", ["35"]), "42")
@@ -50,7 +64,7 @@ try {
   assert.equal(run("stock", ["35"]), "43")
   writeFileSync(dependency, "export function bump(x: number) { return x / 2 }")
   assert.match(compile("stock", kernel, true), /unsupported native/)
-  const cases = ["--cases", join(fixtures, "cases.json")]
+  const cases = ["--cases", join(fixtures, "cases.json"), "--incremental", "pinned"]
   const effect = compile("effect", cases)
   assert.equal(effect.winner.backend, "aot")
   assert.equal(run("effect"), "42")
@@ -70,6 +84,9 @@ try {
   const smithers = compile("smithers", cases)
   assert.equal(smithers.plugins.length, 2)
   assert.equal(run("smithers"), "[42,42]")
+  assert.equal(compile("smithers", cases).frontend.reused, true)
+  writeFileSync(path("smithers/vibe.config.json"), '{"plugins":[]}')
+  assert.match(compile("smithers", cases, true), /error TS/)
   console.log(
     "Stock, Effect and Smithers passed. Verified x86 execution, proof rejection, differential tests, reuse and invalidation.",
   )

@@ -2,10 +2,42 @@
 // before this boundary, including resolution of virtual .vibe.ts paths.
 import { createRequire } from "node:module"
 import { dirname, join, relative, resolve, isAbsolute } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { readFileSync } from "node:fs"
 
-export async function project(entry, config, kernel) {
+import { digest, fileHash, record } from "./cache.mjs"
+
+// Replay filesystem observations rather than relying on timestamps or a
+// list of successful imports. A previously missing path may change resolution.
+function observe(system) {
+  const host = { ...system }
+  const reads = new Map()
+  const methods = ["readFile", "fileExists", "directoryExists", "readDirectory", "getDirectories", "realpath"]
+  function fingerprint(name, result) {
+    return name === "readFile" && result !== undefined ? digest(result) : result
+  }
+  for (const name of methods) {
+    host[name] = (...args) => {
+      const result = system[name](...args)
+      reads.set(JSON.stringify([name, ...args]), fingerprint(name, result))
+      return result
+    }
+  }
+  return {
+    host,
+    snapshot: () => [...reads],
+    matches(snapshot) {
+      return snapshot.every(([request, expected]) => {
+        const [name, ...args] = JSON.parse(request)
+        if (!methods.includes(name)) return false
+        const result = system[name](...args.map((x) => x === null ? undefined : x))
+        return JSON.stringify(fingerprint(name, result) ?? null) === JSON.stringify(expected)
+      })
+    },
+  }
+}
+
+export async function project(entry, config, kernel, incremental) {
   const root = dirname(config)
   const require = createRequire(config)
   const pkg = require.resolve("vibelang/package.json")
@@ -14,9 +46,27 @@ export async function project(entry, config, kernel) {
   const { languageConfig, createProject, configureCompilerHost, toVirtual } = await load("project")
   const ts = createRequire(pkg)("typescript")
   const lang = languageConfig(config, root)
-  const plugins = lang ? await loadPlugins(lang) : []
+  const inputs = [pkg, ...["index", "project"].map((name) => join(dirname(pkg), "core", name + ".mjs"))]
+  const plugins = lang ? await loadPlugins(lang, (path) => inputs.push(path), (url) => {
+    inputs.push(fileURLToPath(url))
+    return import(url)
+  }) : []
+  let receipt, trace
+  if (incremental) {
+    const key = digest(JSON.stringify([
+      incremental.id, process.cwd(), process.version, process.platform, entry, config, kernel, ts.version,
+      ...[import.meta.filename, join(import.meta.dirname, "cache.mjs"), ...inputs].map(p => [p, fileHash(p)]),
+    ]))
+    receipt = record(incremental.state, "checked-" + key)
+    trace = observe(ts.sys)
+    const previous = receipt.read()
+    if (previous && trace.matches(previous.reads)) {
+      incremental.frontend.reused = true
+      return previous.info
+    }
+  }
   const ctx = { configFileName: config }
-  const { host, physical, remap, pluginDiagnostics } = createProject(plugins, ts.sys, ctx)
+  const { host, physical, remap, pluginDiagnostics } = createProject(plugins, trace?.host ?? ts.sys, ctx)
   const fail = (ds) => {
     if (ds.length)
       throw Error(
@@ -45,10 +95,15 @@ export async function project(entry, config, kernel) {
     declarationMap: false,
     outDir: join(root, ".irforge-virtual"),
   })
+  const compilerHost = configureCompilerHost(options, host)
+  if (trace) {
+    compilerHost.directoryExists = trace.host.directoryExists
+    compilerHost.getDirectories = trace.host.getDirectories
+  }
   const program = ts.createProgram({
     rootNames: settings.fileNames.map(toVirtual),
     options,
-    host: configureCompilerHost(options, host),
+    host: compilerHost,
     projectReferences: settings.projectReferences,
   })
   fail([...pluginDiagnostics(program), ...ts.getPreEmitDiagnostics(program)])
@@ -82,6 +137,15 @@ export async function project(entry, config, kernel) {
     compilerOptions: ts.convertToTSConfig(settings, config, ts.sys).compilerOptions,
   }
   if (kernel) info.expr = lowerKernel(ts, program, source, kernel)
+  if (trace) {
+    // The Smithers syntax plugin also consults the containing package scope.
+    for (const source of sources) {
+      for (let dir = dirname(resolve(root, source.name)); ; dir = dirname(dir)) {
+        if (trace.host.readFile(join(dir, "package.json")) !== undefined || dir === dirname(dir)) break
+      }
+    }
+    receipt.write({ reads: trace.snapshot(), info })
+  }
   return info
 }
 
