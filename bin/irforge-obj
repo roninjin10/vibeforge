@@ -7,6 +7,12 @@ if (( $# < 3 )); then
     exit 2
 fi
 mode=$1; src=$2; out=$3; shift 3
+if [[ $mode == ir && $# == 0 ]]; then
+    case ${IRFORGE_PIPELINE:-extend} in
+      direct) exec "$dir/build/irforge" "$src" --object "$out" "${IRFORGE_CHAIN:-/dev/null}" ;;
+      clang) exec "$(<"$dir/build/llvm-bin")/clang" -Wno-override-module -O3 -c -x ir "$src" -o "$out" ;;
+    esac
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bc=$tmp/raw.bc
@@ -19,6 +25,8 @@ esac
 test -s "$bc"
 llvm=$(cat "$dir/build/llvm-bin")
 case ${IRFORGE_PIPELINE:-extend} in
+  direct) "$dir/build/irforge" "$bc" --object "$out" "${IRFORGE_CHAIN:-/dev/null}" ;;
+  clang) "$llvm/clang" -Wno-override-module -O3 -c -x ir "$bc" -o "$out" ;;
   extend) "$dir/bin/clang" -Wno-override-module -O3 -c -x ir "$bc" -o "$out" ;;
   llvm|replace)
     if [[ $IRFORGE_PIPELINE = llvm ]]; then
@@ -27,5 +35,5 @@ case ${IRFORGE_PIPELINE:-extend} in
         IRFORGE_CHAIN=${IRFORGE_CHAIN:-/dev/null} "$llvm/opt" -load-pass-plugin="$dir/build/IRForge.so" -passes=irforge "$bc" -o "$tmp/optimized.bc"
     fi
     "$llvm/llc" -O3 -filetype=obj "$tmp/optimized.bc" -o "$out" ;;
-  *) echo "IRFORGE_PIPELINE must be extend, replace or llvm" >&2; exit 2 ;;
+  *) echo "IRFORGE_PIPELINE must be extend, replace, direct, clang or llvm" >&2; exit 2 ;;
 esac

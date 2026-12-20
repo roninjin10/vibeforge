@@ -71,6 +71,10 @@ bin/irforge-obj ir frontend.bc build/other.o
 # Replace the IR optimizer for any of these three modes. Keep llc for codegen.
 IRFORGE_PIPELINE=replace bin/irforge-obj zig kernel.zig build/replace.o
 IRFORGE_PIPELINE=llvm bin/irforge-obj zig kernel.zig build/control.o
+# Keep the verified module in memory through LLVM object emission.
+IRFORGE_PIPELINE=direct bin/irforge-obj zig kernel.zig build/direct.o
+# Single-driver Clang -O3 control without the plugin.
+IRFORGE_PIPELINE=clang bin/irforge-obj ir frontend.bc build/clang.o
 tests/frontends.sh
 unset IRFORGE_CHAIN
 ```

@@ -111,3 +111,32 @@ The [Guillotine comparison](bench/results/kernels-library.json) with
 LLVM measured 54.11 ms compile and 25.91 ms runtime. IRForge with the
 library measured 56.30 ms and 27.23 ms. All checksums matched. The library
 stays optional.
+
+## Direct object emission
+
+`IRFORGE_PIPELINE=direct` keeps the verified module in memory and runs
+LLVM's aggressive machine-code generator in the same process. On this
+Guillotine input the six-rule chain emitted exactly the same object through
+the direct and replace paths (SHA-256
+`4c9f78c720eecc97bd52bb12d9aa25e6787fa8b4b5c66955713866235ce4702a`).
+Both produced CPU feature warnings from LLVM. The Zig object also produced
+a macOS deployment target warning during linking.
+
+`node bench/compare.mjs --direct` rotates four pipelines with 20 samples
+per pipeline after warmups. The [raw measurements](bench/results/kernels-direct.json)
+are medians in milliseconds below. The C++ oracle and final checksums agreed
+on every run. Compile time includes driver startup through object emission.
+The runtime loop excludes linking and process startup.
+
+| Pipeline | Compile | Runtime |
+| --- | ---: | ---: |
+| LLVM opt -O3 and llc -O3 | 35.73 | 25.58 |
+| Clang -O3 | 30.86 | 28.48 |
+| IRForge and llc -O3 | 36.53 | 25.08 |
+| IRForge direct | 20.51 | 26.66 |
+
+The [first three-way run](bench/results/kernels-direct-first.json) also
+reduced compile time, from 36.26 to 18.23 ms versus replace. Runtime
+ordering flipped even for the two identical objects. Treat those runtime
+differences as noise. These are six exported kernels. The full block replay
+above was not rerun.

@@ -131,3 +131,21 @@ test("a failing lemma in a mixed-width proof batch rejects the entire chain", ()
   assert.match(r.stderr, /equality 2 counterexample/)
   assert.doesNotMatch(r.stderr, /rewrites=/)
 })
+
+test("direct object emission runs the proved chain and preserves output on rejection", t => {
+  const d = temp(t), out = join(d, "candidate.o")
+  const args = ["ir", input, out]
+  const direct = {...env, IRFORGE_PIPELINE:"direct"}
+  assert.match(run("bin/irforge-obj", args, {env:direct}).stderr, /rewrites=1/)
+  const original = readFileSync(out)
+  const invalid = join(d,"false.chain")
+  writeFileSync(invalid, "i32 (add x 0) = 1")
+  const r = spawnSync("bin/irforge-obj", args, {env:{...direct, IRFORGE_CHAIN:invalid}, encoding:"utf8"})
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /counterexample/)
+  assert.deepEqual(readFileSync(out), original)
+  const main = join(d, "main.c")
+  writeFileSync(main, "extern int mix(int,int); int main(void){return mix(7,5)!=7;}")
+  run("cc", [main, out, "-o", join(d, "run")])
+  run(join(d, "run"), [])
+})
