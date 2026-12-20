@@ -1,8 +1,8 @@
 /**
  * IRForge VibeLang native backend and proof checker.
  *
- * Expression grammar (JSON):  int32 literal | "x" | [op, left, right]
- *   op in add sub mul xor and or shl shr ushr  (wrapping int32; shift counts masked by 31,
+ * Expression grammar (JSON):  int32 literal | "x" | ["bswap", expr] | [op, left, right]
+ *   op in add sub mul xor and or shl shr ushr rol  (wrapping int32; shift counts masked by 31,
  *   shr is arithmetic, ushr is logical).
  *
  * Exports
@@ -19,9 +19,9 @@ export const INT32_MAX = 2147483647;
 export const MAX_DEPTH = 64;
 export const MAX_NODES = 2048;
 
-const OPS = new Set(['add', 'sub', 'mul', 'xor', 'and', 'or', 'shl', 'shr', 'ushr']);
+const OPS = new Set(['add', 'sub', 'mul', 'xor', 'and', 'or', 'shl', 'shr', 'ushr', 'rol']);
 const COMMUTATIVE = new Set(['add', 'mul', 'xor', 'and', 'or']);
-const SHIFTS = new Set(['shl', 'shr', 'ushr']);
+const SHIFTS = new Set(['shl', 'shr', 'ushr', 'rol']);
 
 export class VibeError extends Error {
   name = 'VibeError';
@@ -58,6 +58,10 @@ export function validate(expr) {
       if (node !== 'x') throw new VibeError(`unknown variable ${describe(node)}; only "x" is defined`);
       return;
     }
+    if (Array.isArray(node) && node.length === 2 && node[0] === 'bswap') {
+      walk(node[1], depth + 1);
+      return;
+    }
     if (!Array.isArray(node) || node.length !== 3) {
       throw new VibeError(`expected int32 literal, "x", or [op, left, right], got ${describe(node)}`);
     }
@@ -75,6 +79,8 @@ export function validate(expr) {
 
 function applyOp(op, a, b) {
   switch (op) {
+    case 'bswap': return (a << 24) | ((a & 0xff00) << 8) | ((a >>> 8) & 0xff00) | (a >>> 24);
+    case 'rol': return (a << b) | (a >>> -b);
     case 'add': return (a + b) | 0;
     case 'sub': return (a - b) | 0;
     case 'mul': return Math.imul(a, b);
@@ -91,7 +97,7 @@ function applyOp(op, a, b) {
 function run(node, x) {
   if (typeof node === 'number') return node | 0;
   if (typeof node === 'string') return x;
-  return applyOp(node[0], run(node[1], x), run(node[2], x));
+  return applyOp(node[0], run(node[1], x), node.length === 2 ? 0 : run(node[2], x));
 }
 
 /** Reference int32 oracle. */
@@ -122,13 +128,17 @@ export function simplify(node) {
   if (isLeaf(node)) return isLit(node) ? node | 0 : node;
   const op = node[0];
   let l = simplify(node[1]);
+  if (op === 'bswap') {
+    if (isLit(l)) return applyOp(op, l);
+    return l[0] === 'bswap' ? l[1] : [op, l];
+  }
   let r = simplify(node[2]);
   if (isLit(l) && isLit(r)) return applyOp(op, l, r);
   if (COMMUTATIVE.has(op) && (isLit(l) || (l === 'x' && !isLeaf(r)))) [l, r] = [r, l];
   if (SHIFTS.has(op) && isLit(r)) r &= 31;
   if (isLit(r)) {
     switch (op) {
-      case 'add': case 'sub': case 'xor': case 'or': case 'shl': case 'shr': case 'ushr':
+      case 'add': case 'sub': case 'xor': case 'or': case 'shl': case 'shr': case 'ushr': case 'rol':
         if (r === 0) return l;
         if (op === 'or' && r === -1) return -1;
         break;
@@ -153,6 +163,43 @@ export function simplify(node) {
   return [op, l, r];
 }
 
+// Search a small instruction vocabulary by its behavior. Samples only
+// prune proposals. The caller must prove the winner before using it.
+export function propose(expr, { packed = false } = {}) {
+  validate(expr);
+  let best = simplify(expr);
+  let weight = cost(best);
+  if (weight <= 1) return best;
+  const probes = [0, 1, -1, 0x12345678, 0x57639fba, INT32_MIN, INT32_MAX];
+  const outputs = probes.map(x => run(best, x));
+  function consider(candidate) {
+    if (probes.some((x, i) => run(candidate, x) !== outputs[i])) return;
+    const next = cost(candidate);
+    if (next < weight) {
+      const replacement = simplify(candidate);
+      // A lone rotate lost to the short shift/or sequence on Rosetta.
+      // Keep it available for packed kernels and larger reductions.
+      if (!packed && weight <= 5 && replacement[0] === 'rol' && replacement[1] === 'x') return;
+      best = replacement;
+      weight = next;
+    }
+  }
+  const base = outputs[0];
+  consider(['add', ['mul', 'x', (outputs[1] - base) | 0], base]);
+  // Each output bit is either constant, the matching input bit or its inverse.
+  consider(['xor', ['and', 'x', outputs[2] ^ base], base]);
+  if (weight > 2) {
+    for (const input of ['x', ['bswap', 'x']]) {
+      for (let n = 0; n < 32; n++) {
+        const rotation = ['rol', input, n];
+        consider(['xor', rotation, base]);
+        consider(['add', rotation, base]);
+      }
+    }
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------- x86-64 code generation
 //
 // Register discipline (SysV, leaf function, no frame):
@@ -168,7 +215,7 @@ const REG64 = {
   '%eax': '%rax', '%ecx': '%rcx', '%edx': '%rdx', '%esi': '%rsi', '%edi': '%rdi',
   '%r8d': '%r8', '%r9d': '%r9', '%r10d': '%r10', '%r11d': '%r11',
 };
-const SHIFT_MNEMONIC = { shl: 'shll', shr: 'sarl', ushr: 'shrl' };
+const SHIFT_MNEMONIC = { shl: 'shll', shr: 'sarl', ushr: 'shrl', rol: 'roll' };
 const ALU_MNEMONIC = { add: 'addl', sub: 'subl', mul: 'imull', xor: 'xorl', and: 'andl', or: 'orl' };
 const COST = { simple: 1, imul: 3, spill: 2 };
 
@@ -240,6 +287,22 @@ function emitReg(op, src, dst, out) {
 function gen(node, dst, free, out) {
   if (isLeaf(node)) { loadLeaf(node, dst, out); return; }
   const [op, l, r] = node;
+  if (op === 'bswap') {
+    gen(l, dst, free, out);
+    ins(out, `bswapl ${dst}`);
+    return;
+  }
+  if (isLit(r) && (op === 'add' || op === 'sub')) {
+    const offset = op === 'add' ? r : (-r | 0);
+    if (l === 'x') {
+      ins(out, `leal ${offset}(%rdi), ${dst}`);
+      return;
+    }
+    if (l[0] === 'mul' && l[1] === 'x' && [3, 5, 9].includes(l[2])) {
+      ins(out, `leal ${offset}(%rdi,%rdi,${l[2] - 1}), ${dst}`);
+      return;
+    }
+  }
   if (isLeaf(r)) {
     gen(l, dst, free, out);
     if (isLit(r)) emitImm(op, r, dst, out);
@@ -327,7 +390,14 @@ export function toSmt(node) {
   if (node === 'x') return 'x';
   const [op, l, r] = node;
   const a = toSmt(l);
+  if (op === 'bswap') {
+    // Bind once so deeply nested permutations have linear SMT size.
+    return `(let ((v ${a})) (concat (concat ((_ extract 7 0) v) ((_ extract 15 8) v)) (concat ((_ extract 23 16) v) ((_ extract 31 24) v))))`;
+  }
   const b = toSmt(r);
+  if (op === 'rol') {
+    return `(let ((v ${a}) (c ${b})) (bvor (bvshl v (bvand c #x0000001f)) (bvlshr v (bvand (bvneg c) #x0000001f))))`;
+  }
   switch (op) {
     case 'add': return `(bvadd ${a} ${b})`;
     case 'sub': return `(bvsub ${a} ${b})`;

@@ -11,17 +11,19 @@ test("assembled SysV code agrees with the JavaScript oracle, including register 
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   let seed = 147
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0)
-  const ops = ["add", "sub", "mul", "xor", "and", "or", "shl", "shr", "ushr"]
+  const ops = ["add", "sub", "mul", "xor", "and", "or", "shl", "shr", "ushr", "rol", "bswap"]
   const generate = (d) => {
     if (!d) return random() % 3 ? "x" : random() | 0
-    return [ops[random() % ops.length], generate(d - 1), generate(d - 1)]
+    const op = ops[random() % ops.length]
+    return op === "bswap" ? [op, generate(d - 1)] : [op, generate(d - 1), generate(d - 1)]
   }
   const exprs = Array.from({ length: 100 }, () => generate(1 + (random() % 6)))
   let deep = 0
   function tree(d) {
     return d ? ["sub", tree(d - 1), tree(d - 1)] : ["xor", "x", ++deep]
   }
-  exprs.push(tree(8))
+  exprs.push(tree(8), ["rol", "x", "x"], ["bswap", "x"], ["sub", "x", -2147483648],
+    ["add", ["mul", "x", 9], -2147483648])
   let source = ""
   let c = "#include <stdio.h>\n#include <stdint.h>\n"
   const inputs = [

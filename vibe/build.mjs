@@ -22,6 +22,9 @@ const { values: o, positionals } = parseArgs({
   options: {
     out: { type: "string" },
     project: { type: "string" },
+    direct: { type: "boolean" },
+    ssse3: { type: "boolean" },
+    map: { type: "boolean" },
     kernel: { type: "string" },
     state: { type: "string" },
     passes: { type: "string" },
@@ -40,6 +43,9 @@ if (positionals.length !== 1 || !o.out || !Number.isInteger(rounds) || rounds < 
   throw Error(
     "vibe/build.mjs ENTRY --out BINARY [--project tsconfig.json] [--kernel main] [--agent fable --rounds 2]",
   )
+if (o.direct && !o.kernel) throw Error("--direct requires --kernel")
+if (o.ssse3 && !o.map) throw Error("--ssse3 requires --map")
+if (o.map && !o.kernel) throw Error("--map requires --kernel")
 if (o.kernel && !/^[A-Za-z_$][\w$]*$/.test(o.kernel)) throw Error("invalid export")
 const entry = resolve(positionals[0]),
   config = resolve(o.project ?? join(dirname(entry), "tsconfig.json"))
@@ -60,13 +66,16 @@ const start = performance.now()
 if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
 const frontend = { reused: false }
 const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend })
-const { emitAssembly, prove, cost, validate, simplify } = o.kernel ? await import("./native.mjs") : {}
+const { emitAssembly, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
+const { emitBlocks } = o.map ? await import("./vector.mjs") : {}
 if (o.kernel) validate(info.expr)
 const outputs = [out, out + ".json"]
 if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
   throw Error("refusing to overwrite a compiler input")
-const [arch, bunVersion, revision] = cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
-if (arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
+const [arch, bunVersion, revision] = o.direct
+  ? [null, "node", process.version]
+  : cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
+if (!o.direct && arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
 const toolchain = [
   process.platform,
   process.version,
@@ -76,7 +85,7 @@ const toolchain = [
 const version = digest(
   JSON.stringify([
     toolchain,
-    ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "driver.c"] : [])].map((f) =>
+    ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
       fileHash(join(here, f)),
     ),
   ]),
@@ -96,6 +105,7 @@ const suiteKey = digest(JSON.stringify([inputs, test && fileHash(test), o.trial]
 const samples = [-2147483648, -2147483647, -123, -1, 0, 1, 7, 31, 32, 123, 2147483646, 2147483647]
 let rng = 42
 for (let i = 0; i < 512; i++) samples.push((rng = (Math.imul(rng, 1664525) + 1013904223) | 0))
+if (o.map) samples.push(-1, 0, 1)
 if (o.kernel) inputs.unshift(samples.map(String))
 const temp = mkdtempSync(join(root, ".irforge-stage-"))
 const platformFlags = process.platform === "darwin" ? ["-arch", "x86_64"] : ["-m64"]
@@ -109,7 +119,7 @@ const put = (file, data) => {
 const compare = (a, b) => {
   if (!isDeepStrictEqual(a, b)) throw Error("observable output differs from the original program")
 }
-function runCases(exe, args) {
+function runCases(exe, args, capture) {
   return inputs.map((c) => {
     const r = spawnSync(exe, [...args, ...c], {
       cwd: root,
@@ -118,6 +128,7 @@ function runCases(exe, args) {
       maxBuffer: 8 * 1024 * 1024,
     })
     if (r.error || r.signal) throw Error("execution failed: " + (r.error ?? r.signal))
+    capture?.(c, r.stdout)
     return [r.status, digest(r.stdout), digest(r.stderr)]
   })
 }
@@ -155,6 +166,7 @@ function bundle(modules, flags) {
         "; for (const a of process.argv.slice(2)) console.log(call(Number(a)|0));",
     )
   }
+  if (o.direct) return join(temp, input)
   const output = join(temp, "__irforge_bundle.mjs")
   cmd(
     bun,
@@ -171,7 +183,7 @@ function bundle(modules, flags) {
   return output
 }
 async function compile(cache, expr, modules, flags, prebuilt) {
-  const assembly = expr !== undefined ? emitAssembly(expr) : undefined
+  const assembly = expr !== undefined ? emitAssembly(expr) + (o.map ? emitBlocks(expr, { ssse3: o.ssse3 }) : "") : undefined
   const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
   const source = assembly ?? read(js)
   const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
@@ -180,7 +192,10 @@ async function compile(cache, expr, modules, flags, prebuilt) {
     const t = performance.now()
     if (assembly) {
       put(join(temp, "program.S"), assembly)
-      cmd("clang", [...platformFlags, "-Os", join(here, "driver.c"), join(temp, "program.S"), "-o", staged])
+      cmd("clang", [
+        ...platformFlags, "-Os", ...(o.map ? ["-DVIBE_MAP"] : []),
+        join(here, "driver.c"), join(temp, "program.S"), "-o", staged,
+      ])
     } else {
       cmd(
         bun,
@@ -243,36 +258,63 @@ async function transform(cache, passes) {
       evidence.push("differential tests only")
     } else throw Error("unsupported or disabled pass")
   }
+  let optimization
   if (expr !== undefined) {
     const folded = simplify(expr)
-    if (!isDeepStrictEqual(expr, folded)) {
+    const proposal = propose(folded, { packed: o.map })
+    if (!isDeepStrictEqual(folded, proposal)) {
+      const result = await cache("proof", [expr, proposal], () => prove(expr, proposal))
+      if (result.ok) {
+        optimization = { before: cost(expr), value: proposal, proof: "int32 equivalence" }
+        expr = proposal
+      }
+    }
+    if (!optimization && !isDeepStrictEqual(expr, folded)) {
       const result = await cache("proof", [expr, folded], () => prove(expr, folded))
       if (!result.ok) throw Error("backend simplification unproved: " + result.reason)
       expr = folded
     }
   }
-  return { expr, modules, flags, evidence }
+  return { expr, modules, flags, evidence, optimization }
 }
 async function main(cache, stats) {
   const original = bundle(info.modules, [])
-  const expected = runCases(bun, [original])
+  let packed
+  const expected = runCases(o.direct ? process.execPath : bun, [original], (args, stdout) => {
+    if (o.map && args === inputs[0]) {
+      const values = stdout.toString().trim().split("\n").map(Number)
+      if (values.length !== samples.length || values.some(v => (v | 0) !== v)) throw Error("invalid kernel output")
+      packed = Buffer.from(Int32Array.from(values).buffer)
+    }
+  })
   if (expected.some(([status]) => status !== 0)) throw Error("original program failed a differential case")
 
-  const control = await compile(cache, undefined, info.modules, [], original)
+  const control = o.direct ? null : await compile(cache, undefined, info.modules, [], original)
   function verify(path) {
     compare(runCases(path, []), expected)
     if (test) cmd(test, [path], { cwd: root })
   }
-  verify(control.path)
-  control.runtimeMs = await runtime(cache, control)
+  if (control) {
+    verify(control.path)
+    control.runtimeMs = await runtime(cache, control)
+  }
   async function evaluate(chain) {
-    const { expr, modules, flags, evidence } = await transform(cache, chain)
+    const { expr, modules, flags, evidence, optimization } = await transform(cache, chain)
     const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
-    if (result.id !== control.id) verify(result.path)
+    if (result.id !== control?.id) verify(result.path)
+    if (o.map) {
+      // The text interface has just been checked against JavaScript. Compare
+      // the actual packed output to that same reference, including the tail.
+      const actual = cmd(result.path, ["--binary"], {
+        encoding: "buffer", input: Buffer.from(Int32Array.from(samples).buffer),
+      })
+      compare(actual, packed)
+    }
     return {
       ...result,
       chain,
       evidence,
+      optimization,
       cost: expr === undefined ? null : cost(expr),
       runtimeMs: await runtime(cache, result),
     }
@@ -338,11 +380,12 @@ async function main(cache, stats) {
     vibelang: info.vibelang,
     typescript: info.typescript,
     target: "x86_64-" + process.platform,
+    map: o.map ? (o.ssse3 ? "ssse3" : "sse2") : null,
     entry: relative(root, entry),
     plugins: info.plugins,
     files: info.sources.map((m) => m.name),
     toolchain,
-    baseline: publicInfo(control),
+    baseline: control && publicInfo(control),
     winner: publicInfo(best),
     cases: inputs.length,
     suite: !!test,

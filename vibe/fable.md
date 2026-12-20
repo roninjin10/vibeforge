@@ -11,7 +11,10 @@ Use the previous measurements, any failures and the current winner.
 If program.expr exists, replace the full pure int32 kernel with one or more
 {"kind":"expr","value":EXPR} steps. EXPR is "x", a signed int32 JSON number
 or [op,EXPR,EXPR] for add, sub, mul, xor, and, or, shl, shr (signed),
-ushr (logical). Arithmetic wraps at 32 bits and shift counts use their low
+ushr (logical), rol (rotate left). ["bswap",EXPR] reverses four bytes.
+Inspect incumbent.optimization for instruction sequences already discovered.
+Try exposing rotations and byte swaps inside larger expressions and fusing
+scaled addresses, for example 3*x+offset in one LEA. Arithmetic wraps at 32 bits and shift counts use their low
 5 bits. Every step must be equivalent for all int32 x, checked by Z3.
 Simplify across file boundaries, fold masks and constants, cancel redundant
 operations. Prefer showing intermediate simplifications when helpful. A

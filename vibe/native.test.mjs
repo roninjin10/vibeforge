@@ -193,7 +193,7 @@ describe('emitAssembly', () => {
   test('peepholes use immediates, lea and shifts', () => {
     assert.deepEqual(body(0), ['xorl %eax, %eax', 'ret']);
     assert.deepEqual(body(['add', 'x', 0]), ['movl %edi, %eax', 'ret']);
-    assert.deepEqual(body(['add', 'x', 1]), ['movl %edi, %eax', 'addl $1, %eax', 'ret']);
+    assert.deepEqual(body(['add', 'x', 1]), ['leal 1(%rdi), %eax', 'ret']);
     assert.ok(body(['mul', 'x', 8]).includes('shll $3, %eax'));
     assert.ok(body(['mul', 'x', 3]).includes('leal (%rax,%rax,2), %eax'));
     assert.ok(body(['mul', 'x', 7]).includes('imull $7, %eax, %eax'));

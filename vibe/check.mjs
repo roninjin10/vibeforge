@@ -58,6 +58,13 @@ try {
   writeFileSync(path("wrong.json"), '[{"kind":"expr","value":1}]')
   assert.match(compile("stock", [...kernel, "--passes", path("wrong.json")], true), /unproved/)
   assert.equal(run("stock", ["35"]), "42")
+  const direct = compile("stock", [...kernel, "--direct", "--map"])
+  assert.equal(direct.baseline, null)
+  assert.deepEqual(direct.winner.optimization.value, ["add", "x", 7])
+  const packed = execFileSync(path("stock-app"), ["--binary"], {
+    input: Buffer.from(Int32Array.from([35, 1, 2147483647, -7, 0]).buffer),
+  })
+  assert.deepEqual(packed, Buffer.from(Int32Array.from([42, 8, -2147483642, 0, 7]).buffer))
   const dependency = path("stock/add.ts")
   writeFileSync(dependency, readFileSync(dependency, "utf8").replace("+ 7", "+ 8"))
   assert.ok(compile("stock", kernel).cache.executed.includes("x86"))

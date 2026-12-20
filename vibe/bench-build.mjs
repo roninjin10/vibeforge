@@ -17,6 +17,7 @@ try {
     const entry = join(dir, kernel ? "index.ts" : "index.vibe")
     const args = kernel ? ["--kernel", "main"] : ["--cases", join(here, "fixtures/cases.json")]
     const variants = ["prior", "current", "incremental"]
+    if (kernel) variants.push("direct")
     const results = report[name] = {}
     for (let i = 0; i <= Number(count); i++) {
       for (const key of variants) {
@@ -25,8 +26,9 @@ try {
         const out = join(temp, "app")
         const command = [
           join(old ? resolve(prior) : here, "build.mjs"), entry, "--out", out,
-          "--state", join(temp, (old ? "old-" : "new-") + name), ...args,
-          ...(key === "incremental" ? ["--incremental", "fixture-v1"] : []),
+          "--state", join(temp, (old ? "old-" : key === "direct" ? "direct-" : "new-") + name), ...args,
+          ...(key === "direct" ? ["--direct"] : []),
+          ...(["incremental", "direct"].includes(key) ? ["--incremental", "fixture-v1"] : []),
         ]
         const start = performance.now()
         const data = execFileSync(process.execPath, command, { encoding: "utf8" })
@@ -34,7 +36,7 @@ try {
         const build = JSON.parse(data)
         if (i) {
           assert.deepEqual(build.cache.executed, [])
-          if (!old) assert.equal(build.frontend.reused, key === "incremental")
+          if (!old) assert.equal(build.frontend.reused, ["incremental", "direct"].includes(key))
           results[key].push(ms)
         } else results[key] = []
         const value = execFileSync(out, kernel ? ["35"] : [], { encoding: "utf8" }).trim()

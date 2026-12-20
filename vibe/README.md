@@ -15,12 +15,44 @@ The target is x86-64. Choose the backend explicitly.
 | Default | [Bun AOT](https://bun.com/docs/compiler/aot) compiles the bundled application into a standalone executable with its runtime. | VibeLang and TypeScript diagnostics, plus supplied differential cases and suite. |
 | `--kernel main` | IRForge lowers an exported pure integer function, emits x86-64 assembly and links a small C argument driver. No Bun runtime in the output. | Z3 checks expression equivalence. The executable also runs against the original JS implementation. |
 
-Both modes produce a Bun AOT control. The direct backend has no LLVM IR
+Both modes produce a Bun AOT control by default. The direct backend has no LLVM IR
 stage. It uses Clang as the assembler and linker driver. The compiler itself
 is a Node/Effect program coordinated by Smithers. General applications still
 depend on Bun's code generator. Arbitrary TypeScript, objects, allocation,
 async execution, Effect and durable workflows do not yet have a separate
 IRForge runtime or general native lowering.
+
+## Quick native builds and bulk processing
+
+For pure int32 exports, `--direct` executes the emitted JavaScript under
+Node as the reference and skips the Bun bundle and AOT control. This
+requires modules that Node can load directly. The report sets `baseline`
+to null. Keep the default mode when measuring against Bun.
+
+With the test project installed as described below, try the packed pixel
+conversion in [words/index.ts](fixtures/words/index.ts).
+
+```sh
+cp -R vibe/fixtures/words build/vibe-test/
+cp vibe/fixtures/tsconfig.json build/vibe-test/words/
+node vibe/build.mjs build/vibe-test/words/index.ts --kernel channels \
+  --direct --incremental fixture-v1 --map --out build/pixels
+build/pixels 1122867
+printf '\063\042\021\000' | build/pixels --binary | od -An -tx1
+```
+
+The text result is 3351057. The packed result is `11 22 33 00`.
+`--map` adds a `--binary` stdin/stdout interface for a stream of
+little-endian 32-bit words. An incomplete final word exits with status 2.
+The executable processes four words per SSE2 vector and handles the final
+one to three scalars separately. Add `--ssse3` only for targets supporting
+SSSE3. It enables PSHUFB when the entire operation is a recognized byte
+permutation. There is no CPU dispatch. Variable shifts and expressions
+exceeding the vector register budget require scalar mode.
+
+The build compares packed and text output against JavaScript. The ordinary
+`--bench` option times text commands including startup. Use the
+[throughput benchmark](PERFORMANCE.md) to measure in-memory processing.
 
 ## Reproduce the three examples
 
@@ -159,12 +191,17 @@ library calls fails closed. Use the general mode for the complete program.
 
 Expression trees contain signed int32 constants, the variable `"x"`, or
 `[operator, left, right]`. Operations are add, sub, mul, and, or, xor, shl,
-shr and ushr. Shifts mask counts to five bits. The frontend requires explicit
+shr, ushr and rol (rotate left). The unary form `["bswap", expr]` reverses
+the order of four bytes. Shifts and rotates mask counts to five bits. The frontend requires explicit
 narrowing where JavaScript number semantics would otherwise differ. Mul in
 the rewrite language is modular multiplication. Ordinary JavaScript
 multiplication is outside the direct frontend.
 
-Z3 checks the proposed changes and nontrivial built-in expression simplifications.
+The backend also searches for cheaper affine expressions, masks, rotations
+and byte permutations. Sample outputs only identify candidates. Z3 checks
+each selected rewrite and nontrivial built-in expression simplification
+against the prior expression for all int32 inputs. The report records a
+successful synthesized replacement under `winner.optimization`.
 The TypeScript-to-expression mapping, x86 instruction selection, register
 allocation, assembler and runtime still need independent checks. The tests
 include actual x86 execution, register pressure, overflows, signed and unsigned
