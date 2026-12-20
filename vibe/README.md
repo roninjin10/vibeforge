@@ -1,0 +1,170 @@
+# VibeLang to x86-64
+
+IRForge takes a project and entry point. It loads the project's actual
+VibeLang compiler and selected plugins, gets a checked TypeScript program,
+and makes one compilation record containing projected sources, emitted
+modules, options, plugin names and the entry point. This lets Fable see
+cross-file calls and the code produced by syntax plugins. Type declarations
+and dependency implementations in node_modules stay out of the prompt.
+Bun resolves npm dependencies when bundling the emitted code.
+
+The target is x86-64. Choose the backend explicitly.
+
+| Mode | What runs | Correctness boundary |
+| --- | --- | --- |
+| Default | [Bun AOT](https://bun.com/docs/compiler/aot) compiles the bundled application into a standalone executable with its runtime. | VibeLang and TypeScript diagnostics, plus supplied differential cases and suite. |
+| `--kernel main` | IRForge lowers an exported pure integer function, emits x86-64 assembly and links a small C argument driver. No Bun runtime in the output. | Z3 checks expression equivalence. The executable also runs against the original JS implementation. |
+
+Both modes produce a Bun AOT control. The direct backend has no LLVM IR
+stage. It uses Clang as the assembler and linker driver. The compiler itself
+is a Node/Effect program coordinated by Smithers. General applications still
+depend on Bun's code generator. Arbitrary TypeScript, objects, allocation,
+async execution, Effect and durable workflows do not yet have a separate
+IRForge runtime or general native lowering.
+
+## Reproduce the three examples
+
+Run from the IRForge root. Use Node 26.15.1, npm, Clang, Z3, the file utility
+and an x64 build of Bun 1.5.0 or compatible. On Apple Silicon, use Rosetta
+and set X64_BUN to the absolute path of an x64 Bun binary. On an x86-64
+host it defaults to bun on PATH. macOS was exercised. The ELF path is
+available for Linux and has not been tested on this machine.
+
+```sh
+npm ci
+npm run test:vibe
+vibe/setup-test.sh
+npm run test:vibe:integration
+
+cp -R vibe/fixtures/stock build/vibe-test/
+cp vibe/fixtures/tsconfig.json build/vibe-test/stock/
+node vibe/build.mjs build/vibe-test/stock/index.ts --kernel main \
+  --passes vibe/fixtures/passes.json --bench --out build/add7
+build/add7 35 2147483647
+```
+
+The results are 42 and -2147483642. The [setup script](setup-test.sh)
+pins development revisions of VibeLang, vibelang-effect and vibelang-smithers.
+It needs GitHub access to these repositories. The modular compiler exposes
+internal project APIs that the legacy vibelang 0.0.x package lacks.
+The test project has its own Smithers rc.23 packages, separate from the
+compiler workflow's rc.28. Keep the project's package.json in ESM mode.
+
+For your own project, install the matching VibeLang compiler and plugins
+there, then run the following command from IRForge.
+
+```sh
+node vibe/build.mjs path/to/app/src/index.vibe \
+  --project path/to/app/tsconfig.json --out build/app \
+  --cases vibe/fixtures/cases.json --bench
+```
+
+The default tsconfig.json location is beside the entry point. The executable
+and adjacent .json report include the selected build and its evidence.
+See the [Effect](fixtures/effect/index.vibe) and
+[Smithers](fixtures/smithers/index.vibe) samples. The backend can consume other
+project-selected syntax if it lowers through the same APIs to a Bun-bundleable
+application. Check imports, dynamic dependencies, file assets and runtime
+assumptions for each project. Only the three included configurations were run.
+
+## Agent loop
+
+```sh
+node vibe/build.mjs build/vibe-test/stock/index.ts --out build/search \
+  --kernel main --agent fable --rounds 2 --bench
+```
+
+This opts in to sending project code and compilation feedback to the
+configured Claude CLI. The Fable alias is resolved by that CLI. Model tools
+are disabled. The report records the actual model returned. Read the
+[prompt](fable.md) before using confidential inputs. To use another trusted
+agent, pass its executable path. It receives JSON on stdin and writes a JSON
+array on stdout. The current chain, control measurements, program and recent
+failures let it replace, delete, add or reorder passes. An empty seed is the
+default. Use `--passes FILE` for a fixed chain, including offline replay.
+
+* An expr pass replaces the complete numeric expression. Each nontrivial
+  change must prove equal to its predecessor for every int32 input. A
+  rejected step leaves the incumbent alone. The solver can return a concrete
+  counterexample. [Two-pass example](fixtures/passes.json).
+* The trim and minify passes change Bun compilation options. They require
+  nonempty cases. Their correctness is tested, not formally established.
+* An edit pass can change a unique substring of an emitted JS module. This
+  permits more speculative changes across files, including changes that the
+  int32 solver cannot describe. It requires all of `--allow-tested`,
+  `--cases FILE` and `--test EXECUTABLE`. A suite receives the absolute
+  candidate path as its only argument and must exit zero. Run this mode only
+  in an isolated environment for code you trust. The application and supplied
+  suite run with the compiler user's permissions. This is not a sandbox.
+
+Cases are arrays of argument arrays, e.g. `[[],["--count","4"]]`. The
+original bundle must exit successfully. Every candidate must match its exit
+status, stdout and stderr exactly. The suite should check state transitions,
+retries and side effects. Replays and benchmarks execute the program multiple
+times. Use disposable state. Empty cases mean that a general control build
+only receives compiler checks unless a suite is provided.
+
+## Optimization policy and caching
+
+Proposals compete on executable size, then static instruction cost or measured
+runtime at equal size. A shorter proof chain for an identical artifact can win.
+With `--bench`, a measured runtime regression blocks promotion. The runner
+takes the median of five timed batches after one warmup. Runtime includes
+process startup. Backend compile time is reported separately and does not
+include frontend checks, proofs, bundling or model inference. Total elapsed
+time is recorded. A cache hit reports the original construction cost.
+Use fresh trials and realistic held-out workloads before drawing conclusions.
+
+Smithers persists proofs, edits, proposals, backend receipts and timed runs
+under `.irforge/vibe` beside the project config, or `--state DIR`.
+Artifacts are content-addressed and checked on reuse. Restart with the same
+command or increase the round count. Use `--trial ID` for fresh agent and
+benchmark samples. The frontend checks the current program and rebundles
+dependencies on every invocation. This avoids stale plugin or npm inputs.
+An unchanged bundle, assembly fragment or proof obligation can reuse a
+completed step. Supplied correctness cases and suites run again on every build.
+Use separate state directories for concurrent jobs.
+
+## Native expression contract
+
+The CLI accepts decimal signed int32 arguments and prints one signed int32
+result per line. The selected export must have one number parameter and a
+single return expression. Local function calls can be inlined across files.
+Unsupported code such as initialization side effects, division and arbitrary
+library calls fails closed. Use the general mode for the complete program.
+
+Expression trees contain signed int32 constants, the variable `"x"`, or
+`[operator, left, right]`. Operations are add, sub, mul, and, or, xor, shl,
+shr and ushr. Shifts mask counts to five bits. The frontend requires explicit
+narrowing where JavaScript number semantics would otherwise differ. Mul in
+the rewrite language is modular multiplication. Ordinary JavaScript
+multiplication is outside the direct frontend.
+
+Z3 checks the proposed changes and nontrivial built-in expression simplifications.
+The TypeScript-to-expression mapping, x86 instruction selection, register
+allocation, assembler and runtime still need independent checks. The tests
+include actual x86 execution, register pressure, overflows, signed and unsigned
+shifts, malformed expressions, solver failure and a counterexample missed by
+the sample inputs. These checks do not constitute an end-to-end compiler proof.
+
+## First measurements
+
+The [two live Fable runs](results.json) were recorded on an Apple M4 running
+x86-64 binaries through Rosetta with Bun 1.5.0, Node 26.15.1 and Z3 5.5.0.
+Fable 5.1 wrote the native backend and its unit tests. The installed CLI
+selected Fable 5.2 for both rounds of each optimization search.
+
+| Example | Bun AOT control | Selected executable | What changed |
+| --- | ---: | ---: | --- |
+| Two-file int32 function | 59,006,546 B | 8,584 B | Fable cancelled the two XORs and the direct backend emitted mov, add, ret for the function. |
+| Effect and Smithers | 75,353,394 B | 71,175,890 B | Fable selected Bun trim and minify. The result remained [42,42]. |
+
+For the small kernel, the control backend took 168 ms and direct assembly
+plus linking took 56 ms. The median batch over 524 arguments, including
+startup and printing, took 111 ms and 20 ms respectively. The entire cold
+two-round search took 11.19 seconds and the repeat took 0.99 seconds.
+These results mainly measure the cost of carrying and starting a runtime
+for a tiny function. Both native candidates were 8,584 bytes. The savings
+against Bun cannot be attributed to the XOR simplification alone. The
+Smithers search measured size only. Neither result establishes a general
+speed advantage over LLVM or Bun.

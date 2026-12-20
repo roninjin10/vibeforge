@@ -6,6 +6,12 @@ and applies the proven rewrites. A Smithers workflow reuses completed steps,
 compares the result with LLVM -O3 and gives an agent the next experiment.
 The default chain is empty. [Guillotine measurements](BENCHMARK.md) explain why.
 
+## VibeLang applications
+
+The [VibeLang compiler](vibe/README.md) runs whole-project Fable searches
+with Smithers. It emits x86-64 assembly directly for pure int32 kernels
+and uses Bun AOT for general VibeLang, Effect and Smithers applications.
+
 ## Build and test
 
 Use LLVM 23 with shared libraries, Z3 headers and library, C++20, Make,

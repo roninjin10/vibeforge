@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+import {
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  existsSync,
+  renameSync,
+  copyFileSync,
+  chmodSync,
+  statSync,
+} from "node:fs"
+import { join, resolve, dirname, relative } from "node:path"
+import { parseArgs, isDeepStrictEqual } from "node:util"
+import { spawnSync } from "node:child_process"
+import { project } from "./project.mjs"
+import { workflow, digest, fileHash } from "./flow.mjs"
+
+const { values: o, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    out: { type: "string" },
+    project: { type: "string" },
+    kernel: { type: "string" },
+    state: { type: "string" },
+    passes: { type: "string" },
+    agent: { type: "string" },
+    rounds: { type: "string" },
+    trial: { type: "string", default: "1" },
+    cases: { type: "string" },
+    test: { type: "string" },
+    "allow-tested": { type: "boolean" },
+    bench: { type: "boolean" },
+  },
+})
+const rounds = Number(o.rounds ?? (o.agent ? 1 : 0))
+if (positionals.length !== 1 || !o.out || !Number.isInteger(rounds) || rounds < 0 || (rounds && !o.agent))
+  throw Error(
+    "vibe/build.mjs ENTRY --out BINARY [--project tsconfig.json] [--kernel main] [--agent fable --rounds 2]",
+  )
+if (o.kernel && !/^[A-Za-z_$][\w$]*$/.test(o.kernel)) throw Error("invalid export")
+const entry = resolve(positionals[0]),
+  config = resolve(o.project ?? join(dirname(entry), "tsconfig.json"))
+const root = dirname(config),
+  state = resolve(o.state ?? join(root, ".irforge/vibe")),
+  out = resolve(o.out)
+const here = import.meta.dirname,
+  bun = process.env.X64_BUN ?? "bun"
+const read = (p) => readFileSync(p, "utf8")
+const json = (p) => JSON.parse(read(p))
+const cmd = (exe, args, opts = {}) => {
+  const r = spawnSync(exe, args, { encoding: "utf8", maxBuffer: 96 * 1024 * 1024, timeout: 180000, ...opts })
+  if (r.error) throw r.error
+  if (r.status !== 0) throw Error(exe + " failed " + (r.signal ?? r.status) + " " + r.stderr.slice(-3000))
+  return r.stdout
+}
+const start = performance.now()
+if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
+const info = await project(entry, config, o.kernel)
+const { emitAssembly, prove, cost, validate, simplify } = o.kernel ? await import("./native.mjs") : {}
+if (o.kernel) validate(info.expr)
+const outputs = [out, out + ".json"]
+if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
+  throw Error("refusing to overwrite a compiler input")
+const arch = cmd(bun, ["-e", "console.log(process.arch)"]).trim()
+if (arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
+const toolchain = [
+  process.platform,
+  process.version,
+  cmd(bun, ["--revision"]).trim(),
+  ...(o.kernel ? [cmd("clang", ["--version"]), cmd(process.env.VIBE_Z3 ?? "z3", ["--version"])] : []),
+]
+const version = digest(
+  JSON.stringify([
+    toolchain,
+    ...["build.mjs", "flow.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "driver.c"] : [])].map((f) =>
+      fileHash(join(here, f)),
+    ),
+  ]),
+)
+const seed = o.passes ? json(o.passes) : []
+const inputs = o.cases ? json(o.cases) : []
+if (!Array.isArray(inputs) || inputs.some((c) => !Array.isArray(c) || c.some((x) => typeof x !== "string")))
+  throw Error("cases must be an array of argv arrays")
+const allowEdits = Boolean(o["allow-tested"] && o.test && inputs.length > 0 && !o.kernel)
+if (o["allow-tested"] && !allowEdits)
+  throw Error("test-only rewrites require a general program, --test and --cases")
+if (o.bench && !o.kernel && !inputs.length) throw Error("--bench needs --cases for general programs")
+const test = o.test ? resolve(o.test) : null
+const prompt = read(join(here, "fable.md"))
+const suiteKey = digest(JSON.stringify([inputs, test && fileHash(test), o.trial]))
+
+const samples = [-2147483648, -2147483647, -123, -1, 0, 1, 7, 31, 32, 123, 2147483646, 2147483647]
+let rng = 42
+for (let i = 0; i < 512; i++) samples.push((rng = (Math.imul(rng, 1664525) + 1013904223) | 0))
+if (o.kernel) inputs.unshift(samples.map(String))
+const temp = mkdtempSync(join(root, ".irforge-stage-"))
+const platformFlags = process.platform === "darwin" ? ["-arch", "x86_64"] : ["-m64"]
+const blobDir = join(state, "objects")
+mkdirSync(blobDir, { recursive: true })
+const staged = join(temp, "output")
+const put = (file, data) => {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, data)
+}
+const compare = (a, b) => {
+  if (!isDeepStrictEqual(a, b)) throw Error("observable output differs from the original program")
+}
+function runCases(exe, args) {
+  return inputs.map((c) => {
+    const r = spawnSync(exe, [...args, ...c], {
+      cwd: root,
+      encoding: "buffer",
+      timeout: 15000,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+    if (r.error || r.signal) throw Error("execution failed: " + (r.error ?? r.signal))
+    return [r.status, digest(r.stdout), digest(r.stderr)]
+  })
+}
+function measure(path) {
+  if (!o.bench || !inputs.length) return null
+  const times = []
+  for (let i = 0; i < 6; i++) {
+    const t = performance.now()
+    runCases(path, [])
+    if (i) times.push(performance.now() - t)
+  }
+  return times.sort((a, b) => a - b)[2]
+}
+
+function* runtime(cache, artifact) {
+  if (!o.bench || !inputs.length) return null
+  return yield* cache("benchmark", [artifact.id, suiteKey, inputs], () => measure(artifact.path))
+}
+
+function bundle(modules, flags) {
+  for (const m of modules) {
+    if (["__irforge_bundle.mjs", "__irforge_entry.mjs"].includes(m.path))
+      throw Error("reserved output name " + m.path)
+    put(join(temp, m.path), m.js)
+  }
+  let input = info.entry
+  if (o.kernel) {
+    input = "__irforge_entry.mjs"
+    put(
+      join(temp, input),
+      "import { " +
+        o.kernel +
+        " as call } from " +
+        JSON.stringify("./" + info.entry) +
+        "; for (const a of process.argv.slice(2)) console.log(call(Number(a)|0));",
+    )
+  }
+  const output = join(temp, "__irforge_bundle.mjs")
+  cmd(
+    bun,
+    [
+      "build",
+      "./" + input,
+      "--target=bun",
+      "--outfile",
+      output,
+      ...(flags.includes("minify") ? ["--minify"] : []),
+    ],
+    { cwd: temp },
+  )
+  return output
+}
+function* compile(cache, expr, modules, flags, prebuilt) {
+  const assembly = expr !== undefined ? emitAssembly(expr) : undefined
+  const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
+  const source = assembly ?? read(js)
+  const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
+  function build() {
+    const t = performance.now()
+    if (assembly) {
+      put(join(temp, "program.S"), assembly)
+      cmd("clang", [...platformFlags, "-Os", join(here, "driver.c"), join(temp, "program.S"), "-o", staged])
+    } else {
+      cmd(
+        bun,
+        [
+          "compile",
+          "--no-script",
+          "./__irforge_bundle.mjs",
+          "--outfile",
+          staged,
+          ...(flags.includes("trim") ? ["--trim"] : []),
+        ],
+        { cwd: temp },
+      )
+    }
+    const compileMs = performance.now() - t
+    if (!/x86[-_]64/.test(cmd("file", ["-b", staged]))) throw Error("wrong target architecture")
+    const id = fileHash(staged),
+      path = join(blobDir, id)
+    renameSync(staged, path)
+    return { id, compileMs, bytes: statSync(path).size, backend: key.kind }
+  }
+  const receipt = yield* cache(key.kind, key, build)
+  let path = join(blobDir, receipt.id)
+  if (!existsSync(path) || fileHash(path) !== receipt.id) {
+    // Rehydrate an evicted or damaged artifact from the current validated inputs.
+    const repaired = build()
+    path = join(blobDir, repaired.id)
+    return { path, ...repaired }
+  }
+  return { path, ...receipt }
+}
+function* transform(cache, passes) {
+  if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
+  let expr = info.expr
+  const modules = structuredClone(info.modules),
+    flags = [],
+    evidence = []
+  for (const pass of passes) {
+    if (pass?.kind === "expr" && expr !== undefined) {
+      const result = yield* cache("proof", [expr, pass.value], () => prove(expr, pass.value))
+      if (!result.ok) throw Error("unproved transformation: " + result.reason)
+      expr = pass.value
+      evidence.push("int32 equivalence")
+    } else if (pass?.kind === "edit" && allowEdits) {
+      const m = modules.find((m) => m.path === pass.path)
+      if (
+        !m ||
+        typeof pass.before !== "string" ||
+        !pass.before ||
+        typeof pass.after !== "string" ||
+        m.js.split(pass.before).length !== 2
+      )
+        throw Error("edit must match exactly once")
+      m.js = yield* cache("edit", [digest(m.js), pass], () => m.js.replace(pass.before, () => pass.after))
+      evidence.push("suite and differential tests only")
+    } else if (["trim", "minify"].includes(pass?.kind) && !o.kernel && inputs.length) {
+      if (flags.includes(pass.kind)) throw Error("duplicate option")
+      flags.push(pass.kind)
+      evidence.push("differential tests only")
+    } else throw Error("unsupported or disabled pass")
+  }
+  if (expr !== undefined) {
+    const folded = simplify(expr)
+    if (!isDeepStrictEqual(expr, folded)) {
+      const result = yield* cache("proof", [expr, folded], () => prove(expr, folded))
+      if (!result.ok) throw Error("backend simplification unproved: " + result.reason)
+      expr = folded
+    }
+  }
+  return { expr, modules, flags, evidence }
+}
+function* main(cache, stats) {
+  const original = bundle(info.modules, [])
+  const expected = runCases(bun, [original])
+  if (expected.some(([status]) => status !== 0)) throw Error("original program failed a differential case")
+
+  const control = yield* compile(cache, undefined, info.modules, [], original)
+  function verify(path) {
+    compare(runCases(path, []), expected)
+    if (test) cmd(test, [path], { cwd: root })
+  }
+  verify(control.path)
+  control.runtimeMs = yield* runtime(cache, control)
+  function* evaluate(chain) {
+    const { expr, modules, flags, evidence } = yield* transform(cache, chain)
+    const result = !chain.length && !o.kernel ? control : yield* compile(cache, expr, modules, flags)
+    if (result.id !== control.id) verify(result.path)
+    return {
+      ...result,
+      chain,
+      evidence,
+      cost: expr === undefined ? null : cost(expr),
+      runtimeMs: yield* runtime(cache, result),
+    }
+  }
+  let best = yield* evaluate(seed)
+  const history = []
+  const publicInfo = ({ path, ...metrics }) => metrics
+  for (let round = 1; round <= rounds; round++) {
+    const request = {
+      prompt,
+      round,
+      program: info,
+      allowEdits: !!allowEdits,
+      cases: inputs.length,
+      kernel: o.kernel,
+      incumbent: publicInfo(best),
+      history: history.slice(-3),
+    }
+    const fable = o.agent === "fable"
+    const agent = fable ? "claude" : resolve(o.agent)
+    const answer = yield* cache("agent", [request, suiteKey, fable ? "fable" : fileHash(agent)], () => {
+      const raw = cmd(
+        agent,
+        fable
+          ? [
+              "-p",
+              "--model",
+              "fable",
+              "--effort",
+              "low",
+              "--tools",
+              "",
+              "--no-session-persistence",
+              "--output-format",
+              "json",
+            ]
+          : [],
+        { input: JSON.stringify(request), cwd: temp },
+      )
+      if (!fable) return { text: raw }
+      const r = JSON.parse(raw)
+      if (r.is_error) throw Error(r.result)
+      return { text: r.result, models: Object.keys(r.modelUsage ?? {}) }
+    })
+    let chain
+    try {
+      chain = JSON.parse(answer.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
+      const next = yield* evaluate(chain)
+      const cheaperChain = next.id === best.id && chain.length < best.chain.length
+      const better =
+        cheaperChain ||
+        next.bytes < best.bytes ||
+        (next.bytes === best.bytes &&
+          (next.cost < best.cost || (next.runtimeMs && next.runtimeMs < best.runtimeMs)))
+      const accepted = Boolean(better) && (!best.runtimeMs || next.runtimeMs <= best.runtimeMs)
+      history.push({ round, models: answer.models, ...publicInfo(next), accepted })
+      if (accepted) best = next
+    } catch (e) {
+      history.push({ round, models: answer.models, chain, rejected: String(e.message).slice(0, 600) })
+    }
+  }
+  const report = {
+    vibelang: info.vibelang,
+    typescript: info.typescript,
+    target: "x86_64-" + process.platform,
+    entry: relative(root, entry),
+    plugins: info.plugins,
+    files: info.sources.map((m) => m.name),
+    toolchain,
+    baseline: publicInfo(control),
+    winner: publicInfo(best),
+    cases: inputs.length,
+    suite: !!test,
+    history,
+    cache: stats,
+    elapsedMs: performance.now() - start,
+  }
+  mkdirSync(dirname(out), { recursive: true })
+  const dest = out + "." + process.pid + ".tmp"
+  copyFileSync(best.path, dest)
+  chmodSync(dest, 0o755)
+  renameSync(dest, out)
+  writeFileSync(dest + ".json", JSON.stringify(report, null, 2) + "\n")
+  renameSync(dest + ".json", out + ".json")
+  console.log(JSON.stringify(report))
+}
+try {
+  await workflow(state, version, main)
+} finally {
+  rmSync(temp, { recursive: true, force: true })
+}

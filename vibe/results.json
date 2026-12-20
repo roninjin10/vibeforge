@@ -1,0 +1,258 @@
+{
+  "stock": {
+    "vibelang": "0.1.0-dev.0",
+    "typescript": "6.0.3",
+    "target": "x86_64-darwin",
+    "entry": "index.ts",
+    "plugins": [],
+    "files": [
+      "add.ts",
+      "index.ts"
+    ],
+    "toolchain": [
+      "darwin",
+      "v26.15.1",
+      "1.5.0+9749a871a",
+      "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin\n",
+      "Z3 version 5.5.0 - 64 bit\n"
+    ],
+    "baseline": {
+      "id": "4de51c82eb6ea661f9ba46e2d708143d1fae7f5e87ec0129293cab7028952600",
+      "compileMs": 167.72683300000006,
+      "bytes": 59006546,
+      "backend": "aot",
+      "runtimeMs": 110.95162500000015
+    },
+    "winner": {
+      "id": "f07d7238855d1394a8da303a5b34f4e970b654197fe1a4de0cdab4403141a711",
+      "compileMs": 56.05500000000029,
+      "bytes": 8584,
+      "backend": "x86",
+      "chain": [
+        {
+          "kind": "expr",
+          "value": [
+            "add",
+            "x",
+            7
+          ]
+        }
+      ],
+      "evidence": [
+        "int32 equivalence"
+      ],
+      "cost": 2,
+      "runtimeMs": 19.642665999999736
+    },
+    "cases": 1,
+    "suite": false,
+    "history": [
+      {
+        "round": 1,
+        "models": [
+          "claude-fable-5-2"
+        ],
+        "id": "f07d7238855d1394a8da303a5b34f4e970b654197fe1a4de0cdab4403141a711",
+        "compileMs": 56.05500000000029,
+        "bytes": 8584,
+        "backend": "x86",
+        "chain": [
+          {
+            "kind": "expr",
+            "value": [
+              "xor",
+              [
+                "xor",
+                [
+                  "add",
+                  "x",
+                  7
+                ],
+                123
+              ],
+              123
+            ]
+          },
+          {
+            "kind": "expr",
+            "value": [
+              "add",
+              "x",
+              7
+            ]
+          }
+        ],
+        "evidence": [
+          "int32 equivalence",
+          "int32 equivalence"
+        ],
+        "cost": 2,
+        "runtimeMs": 19.642665999999736,
+        "accepted": true
+      },
+      {
+        "round": 2,
+        "models": [
+          "claude-fable-5-2"
+        ],
+        "id": "f07d7238855d1394a8da303a5b34f4e970b654197fe1a4de0cdab4403141a711",
+        "compileMs": 56.05500000000029,
+        "bytes": 8584,
+        "backend": "x86",
+        "chain": [
+          {
+            "kind": "expr",
+            "value": [
+              "add",
+              "x",
+              7
+            ]
+          }
+        ],
+        "evidence": [
+          "int32 equivalence"
+        ],
+        "cost": 2,
+        "runtimeMs": 19.642665999999736,
+        "accepted": true
+      }
+    ],
+    "cache": {
+      "calls": 14,
+      "executed": [
+        "aot",
+        "benchmark",
+        "proof",
+        "x86",
+        "benchmark",
+        "agent",
+        "proof",
+        "x86",
+        "benchmark",
+        "agent",
+        "proof"
+      ]
+    },
+    "elapsedMs": 11194.577041,
+    "replay": {
+      "cache": {
+        "calls": 14,
+        "executed": []
+      },
+      "elapsedMs": 986.954583
+    }
+  },
+  "smithers": {
+    "vibelang": "0.1.0-dev.0",
+    "typescript": "6.0.3",
+    "target": "x86_64-darwin",
+    "entry": "index.vibe",
+    "plugins": [
+      "vibelang-smithers",
+      "vibelang-effect"
+    ],
+    "files": [
+      "index.vibe"
+    ],
+    "toolchain": [
+      "darwin",
+      "v26.15.1",
+      "1.5.0+9749a871a"
+    ],
+    "baseline": {
+      "id": "e7590b8f7ff643994062948e5f12b8c5924259340651a291122aee6f3369e83c",
+      "compileMs": 1793.512333,
+      "bytes": 75353394,
+      "backend": "aot",
+      "runtimeMs": null
+    },
+    "winner": {
+      "id": "c39e758deaf8e9dfc949214f797be10cd486398a7d6fe58039c7345db6dacc9c",
+      "compileMs": 1345.812750000001,
+      "bytes": 71175890,
+      "backend": "aot",
+      "chain": [
+        {
+          "kind": "trim"
+        },
+        {
+          "kind": "minify"
+        }
+      ],
+      "evidence": [
+        "differential tests only",
+        "differential tests only"
+      ],
+      "cost": null,
+      "runtimeMs": null
+    },
+    "cases": 1,
+    "suite": false,
+    "history": [
+      {
+        "round": 1,
+        "models": [
+          "claude-fable-5-2"
+        ],
+        "id": "a33086d68cfd0673a90748a02ee7632c10cb6229fda8ccd0a80f312ee03f2343",
+        "compileMs": 1277.4899159999995,
+        "bytes": 74643378,
+        "backend": "aot",
+        "chain": [
+          {
+            "kind": "minify"
+          }
+        ],
+        "evidence": [
+          "differential tests only"
+        ],
+        "cost": null,
+        "runtimeMs": null,
+        "accepted": true
+      },
+      {
+        "round": 2,
+        "models": [
+          "claude-fable-5-2"
+        ],
+        "id": "c39e758deaf8e9dfc949214f797be10cd486398a7d6fe58039c7345db6dacc9c",
+        "compileMs": 1345.812750000001,
+        "bytes": 71175890,
+        "backend": "aot",
+        "chain": [
+          {
+            "kind": "trim"
+          },
+          {
+            "kind": "minify"
+          }
+        ],
+        "evidence": [
+          "differential tests only",
+          "differential tests only"
+        ],
+        "cost": null,
+        "runtimeMs": null,
+        "accepted": true
+      }
+    ],
+    "cache": {
+      "calls": 5,
+      "executed": [
+        "aot",
+        "agent",
+        "aot",
+        "agent",
+        "aot"
+      ]
+    },
+    "elapsedMs": 17433.022958,
+    "replay": {
+      "cache": {
+        "calls": 5,
+        "executed": []
+      },
+      "elapsedMs": 2294.982625
+    }
+  }
+}

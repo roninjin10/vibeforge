@@ -1,0 +1,12 @@
+import { Effect, Layer } from "effect"
+import { Durable } from "vibelang-smithers/runtime"
+task Double {
+  effect call(n: number): number { return n * 2 }
+}
+export workflow Twice {
+  effect call(n: number): number { return try Double(n) }
+}
+const layer = Layer.provideMerge(Twice.layer, Durable.memory)
+const run = Twice.execute({ n: 21 }, { executionId: "proof" })
+const values = await Effect.runPromise(Effect.all([run,run]).pipe(Effect.provide(layer)))
+console.log(JSON.stringify(values))

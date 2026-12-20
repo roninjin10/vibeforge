@@ -1,0 +1,6 @@
+import { Effect } from "effect"
+effect function sum(n: number) {
+  const first = try Effect.succeed(n)
+  return first + 7
+}
+console.log(Effect.runSync(sum(35)))
