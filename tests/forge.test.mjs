@@ -106,3 +106,28 @@ console.log(JSON.stringify(["${eq}"]))
     {env:{...process.env,PATH:d+":"+process.env.PATH}})
   assert.deepEqual(JSON.parse(r.stdout).output,[2])
 })
+
+test("candidate masks preserve reachability, new RHS roots and the 64th rule", () => {
+  const ir = `define i32 @f(i32 %x) {
+entry:
+  %a = add i32 %x, 0
+  ret i32 %a
+dead:
+  %b = add i32 %x, 0
+  ret i32 %b
+}`
+  const chain = [...Array(62).fill("i64 (or x 0) = x"), "i32 (add x 0) = (or x 0)", "i32 (or x 0) = x"]
+  const result = apply(chain.join("\n"), ir)
+  assert.match(result, /ret i32 %x/)
+  assert.match(result, /%b = add i32 %x, 0/)
+  assert.match(apply([...Array(63).fill("i64 (or x 0) = x"), "i32 (add x 0) = x"].join("\n"), ir), /ret i32 %x/)
+})
+
+test("a failing lemma in a mixed-width proof batch rejects the entire chain", () => {
+  const chain = ["i32 (add x 0) = x", "i64 (sub x 0) = x = 0 = x", "i8 (or x 0) = x"]
+  const r = spawnSync("build/irforge", [input, chain.join("\n")], { encoding: "utf8" })
+  assert.equal(r.status, 1)
+  assert.equal(r.stdout, "")
+  assert.match(r.stderr, /equality 2 counterexample/)
+  assert.doesNotMatch(r.stderr, /rewrites=/)
+})

@@ -4,7 +4,10 @@ import {createHash} from "node:crypto"
 const file = "build/guillotine.bc"
 const hashes = [createHash("sha256").update(readFileSync(file)).digest("hex")]
 const variants = [
-  ["llvm","llvm",[]], ["empty","replace",[]], ["xor","replace",["i256 (xor 0 x) = x"]]
+  ["llvm","llvm",[]], ["empty","replace",[]],
+  process.argv.includes("--library")
+    ? ["library","replace",readFileSync("library/identities.chain","utf8").trim().split("\n")]
+    : ["xor","replace",["i256 (xor 0 x) = x"]]
 ]
 const results = {}
 let checksum

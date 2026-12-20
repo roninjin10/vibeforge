@@ -76,3 +76,38 @@ bench/full.sh /path/to/guillotine library/or-zero.chain
 # Set dir to the build/full.* directory printed by the previous command.
 node bench/replay.mjs "$dir/block.json" "$dir/stock/bin/guillotine-bench-blocks" "$dir/forge/bin/guillotine-bench-blocks"
 ```
+
+## Proof and matching throughput
+
+The C++ engine now computes reachable blocks once per module and indexes
+potential rule matches by opcode and integer width. Inserting new operations
+reenables all later rules in that block. For multi-rule chains, a single
+Z3 query asks whether any step can fail. Only UNSAT proves a batch. Other
+outcomes fall back to the individual checks before the first IR mutation.
+
+Compared with 2919d84 on the same Mac, the following medians cover a CLI
+invocation including startup, parsing, proof, matching, verification and IR
+printing. Each pair alternates order over 12 measured repetitions after
+warmup. The harness verifies byte-identical IR and diagnostics. The host
+was shared, with other builds running. Small differences can be noise.
+
+| Module and chain | Prior | New |
+| --- | ---: | ---: |
+| Six Guillotine kernels, six library rules | 19.48 ms | 13.60 ms |
+| 3,000 synthetic functions, one rule | 30.05 ms | 25.77 ms |
+| Same functions, six library rules | 33.91 ms | 28.00 ms |
+| Same functions, 54 rules | 156.50 ms | 31.70 ms |
+
+The synthetic input stresses scanning and proving mostly inapplicable
+rules. Its 4.9× gain is specific to long chains. The [first iteration](bench/results/engine-index.json)
+shared the Z3 context and indexed blocks, reaching 61.54 ms against
+121.16 ms in that run. [Batching the proofs](bench/results/engine.json)
+removed most of the remaining difference between six and 54 rules.
+Run `node bench/engine.mjs /path/to/prior/build/irforge` after preparing
+build/guillotine.bc and building the current engine.
+
+The [Guillotine comparison](bench/results/kernels-library.json) with
+`node bench/compare.mjs --library` retained the separate opt and llc steps.
+LLVM measured 54.11 ms compile and 25.91 ms runtime. IRForge with the
+library measured 56.30 ms and 27.23 ms. All checksums matched. The library
+stays optional.

@@ -1,7 +1,9 @@
 #include "engine.h"
 #include <llvm/IR/Module.h>
 #include <llvm/Analysis/ValueTracking.h>
-#include <llvm/IR/Dominators.h>
+#include <llvm/ADT/DepthFirstIterator.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/ValueHandle.h>
 #include <llvm/IR/Verifier.h>
@@ -114,8 +116,7 @@ z3::expr symbolic(z3::context &ctx, const Term &t, unsigned bits) {
     }
 }
 
-void prove(const Rule &rule) {
-    z3::context ctx;
+void prove(z3::context &ctx, const Rule &rule) {
     auto previous = symbolic(ctx, rule.steps.front(), rule.bits);
     for (size_t i = 1; i < rule.steps.size(); ++i) {
         auto next = symbolic(ctx, rule.steps[i], rule.bits);
@@ -130,6 +131,29 @@ void prove(const Rule &rule) {
             throw std::runtime_error(step + " unknown " + solver.reason_unknown());
         previous = next;
     }
+}
+
+// A disjunction of counterexamples is unsatisfiable precisely when every
+// step holds universally. The same names can occur at different bit widths.
+// On SAT or timeout retry individually for diagnostics and independent limits.
+void proveChain(const std::vector<Rule> &rules) {
+    z3::context ctx;
+    if (rules.size() > 1) {
+        z3::expr_vector violations(ctx);
+        for (const auto &rule : rules) {
+            auto previous = symbolic(ctx, rule.steps.front(), rule.bits);
+            for (size_t i = 1; i < rule.steps.size(); ++i) {
+                auto next = symbolic(ctx, rule.steps[i], rule.bits);
+                violations.push_back(previous != next);
+                previous = next;
+            }
+        }
+        z3::solver solver(ctx, "QF_BV");
+        solver.set("timeout", 3000u);
+        solver.add(z3::mk_or(violations));
+        if (solver.check() == z3::unsat) return;
+    }
+    for (const auto &rule : rules) prove(ctx, rule);
 }
 
 struct Match {
@@ -166,26 +190,55 @@ struct Match {
     }
 };
 
-unsigned applyRule(Module &m, const Rule &rule) {
-    unsigned changes = 0;
+// Binary rewrites cannot change control flow. Walk the CFG once and retain
+// the original module order, including for non-topologically ordered blocks.
+// Never retain instructions across rewrites. A prior rule can delete them.
+struct Block {
+    BasicBlock *bb;
+    uint64_t candidates;
+};
+
+std::vector<Block> inventory(Module &m, const std::vector<Rule> &rules) {
+    std::map<std::pair<unsigned, unsigned>, uint64_t> masks;
+    for (size_t i = 0; i < rules.size(); ++i)
+        masks[{ops.at(rules[i].steps.front().token), rules[i].bits}] |= uint64_t{1} << i;
+    std::vector<Block> blocks;
     for (auto &f : m) {
         if (f.isDeclaration()) continue;
-        DominatorTree dom(f);
+        SmallPtrSet<BasicBlock *, 32> reachable;
+        for (auto *bb : depth_first(&f.getEntryBlock())) reachable.insert(bb);
         for (auto &bb : f) {
-            if (!dom.isReachableFromEntry(&bb)) continue;
-            for (auto &inst : make_early_inc_range(bb)) {
-                if (!inst.getType()->isIntegerTy(rule.bits) || inst.use_empty()) continue;
-                if (inst.getOpcode() != ops.at(rule.steps.front().token)) continue;
-                Match match{{}, {}, rule.bits, rule.linear};
-                if (!match.bind(rule.steps.front(), &inst)) continue;
-                IRBuilder<> builder(&inst);
-                auto *out = match.emit(rule.steps.back(), builder);
-                inst.replaceAllUsesWith(out);
-                // Parent first. Weak handles are nulled if a shared node dies.
-                for (auto &handle : match.matched)
-                    if (Value *v = handle; v && v->use_empty()) cast<Instruction>(v)->eraseFromParent();
-                ++changes;
+            if (!reachable.contains(&bb)) continue;
+            uint64_t possible = 0;
+            for (auto &inst : bb) {
+                if (!inst.isBinaryOp() || !inst.getType()->isIntegerTy()) continue;
+                auto key = std::make_pair(inst.getOpcode(), inst.getType()->getIntegerBitWidth());
+                if (auto it = masks.find(key); it != masks.end()) possible |= it->second;
             }
+            if (possible) blocks.push_back({&bb, possible});
+        }
+    }
+    return blocks;
+}
+
+unsigned applyRule(std::vector<Block> &blocks, const Rule &rule, size_t index) {
+    unsigned changes = 0;
+    const auto opcode = ops.at(rule.steps.front().token);
+    for (auto &block : blocks) {
+        if (!(block.candidates & (uint64_t{1} << index))) continue;
+        for (auto &inst : make_early_inc_range(*block.bb)) {
+            if (inst.getOpcode() != opcode || !inst.getType()->isIntegerTy(rule.bits) || inst.use_empty()) continue;
+            Match match{{}, {}, rule.bits, rule.linear};
+            if (!match.bind(rule.steps.front(), &inst)) continue;
+            IRBuilder<> builder(&inst);
+            auto *out = match.emit(rule.steps.back(), builder);
+            inst.replaceAllUsesWith(out);
+            // New RHS operations are inserted only in this block. Removals
+            // elsewhere can leave false positives but never false negatives.
+            if (!rule.steps.back().args.empty()) block.candidates = ~uint64_t{0};
+            for (auto &handle : match.matched)
+                if (Value *v = handle; v && v->use_empty()) cast<Instruction>(v)->eraseFromParent();
+            ++changes;
         }
     }
     return changes;
@@ -200,13 +253,16 @@ unsigned irforge::run(Module &module, std::string_view chain) {
         if (StringRef(line).trim().empty()) continue;
         if (rules.size() >= 64) throw std::runtime_error("at most 64 rules");
         rules.push_back(Parser().parse(line));
-        prove(rules.back());
     }
+    if (rules.empty()) return 0;
+    proveChain(rules);
+    auto blocks = inventory(module, rules);
     unsigned total = 0;
     const uint64_t limit = 2ULL * module.getInstructionCount() + 256;
-    for (auto &rule : rules) {
-        auto count = applyRule(module, rule);
-        if (module.getInstructionCount() > limit) throw std::runtime_error("IR growth limit");
+    for (size_t i = 0; i < rules.size(); ++i) {
+        const auto &rule = rules[i];
+        auto count = applyRule(blocks, rule, i);
+        if (count && module.getInstructionCount() > limit) throw std::runtime_error("IR growth limit");
         if (count && verifyModule(module, &errs())) throw std::runtime_error("invalid output module");
         errs() << "irforge proved=" << rule.steps.size() - 1 << " rewrites=" << count << "\n";
         total += count;
