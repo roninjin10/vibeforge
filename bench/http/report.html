@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IRForge · HTTP benchmark</title>
+<title>VibeForge · HTTP benchmark</title>
 <style>
 *{box-sizing:border-box}
 body{background:#f6f7fa;color:#182539;font:16px/1.5 system-ui,sans-serif;margin:0}
@@ -49,13 +49,13 @@ a{color:#005f83}
 <!--PAIRED-->
 <footer>
 <p>One server at a time on Apple M4. All six servers used x86-64 under Rosetta. The ARM64 load client ran on the same computer. Each bar shows the median of the selected measure across runs. Latencies include the local HTTP round trip. Short trials and host load make small differences uncertain.</p>
-<p>IRForge compiled the Hono app through VibeLang and Bun AOT with an empty transform chain. Bun TS ran the same source. Node used the Hono Node adapter. Rust used Axum with the upstream Rust v2 handlers. Go used Laravel Go. No database, TLS or external services were involved.</p>
+<p>VibeForge compiled the Hono app through VibeLang and Bun AOT with an empty transform chain. Bun TS ran the same source. Node used the Hono Node adapter. Rust used Axum with the upstream Rust v2 handlers. Go used Laravel Go. No database, TLS or external services were involved.</p>
 <a href="https://github.com/the-benchmarker/web-frameworks/blob/96306d3335c64b9a0d7116263bce26be0a2442ed/SCENARIO.md">Upstream workload definitions</a>
 </footer>
 </main>
 <script>
 const data=/*SAMPLES*/[]
-const labels={irforge:"IRForge / Hono","bun-ts":"Bun TS / Hono","bun-aot":"Bun AOT / Hono","node-ts":"Node TS / Hono",rust:"Rust / Axum",go:"Go / Laravel"}
+const labels={irforge:"VibeForge / Hono","bun-ts":"Bun TS / Hono","bun-aot":"Bun AOT / Hono","node-ts":"Node TS / Hono",rust:"Rust / Axum",go:"Go / Laravel"}
 const routes={id:["Route + JSON","GET /user/{id}"],encode:["Serialize","Encode 100 JSON records"],decode:["Deserialize","Parse and check 100 JSON records"],upload:["Upload","Hash a 256 KiB multipart upload"],root:["Empty GET","GET /"],post:["Empty POST","POST /user"]}
 const metric=document.querySelector("#metric")
 let route="id"

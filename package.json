@@ -1,13 +1,13 @@
 {
-  "name": "irforge",
+  "name": "vibeforge",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.19"
   },
   "scripts": {
-    "test": "make test && npm run test:vibe",
-    "demo": "make && node forge.mjs --agent examples/propose.mjs --rounds 3 examples/mix.ll",
+    "test": "npm run test:vibe",
+    "demo": "bash vibe/demo.sh",
     "vibe": "node vibe/build.mjs",
     "test:vibe": "node --test vibe/*.test.mjs",
     "test:vibe:integration": "node vibe/check.mjs build/vibe-test"

@@ -1,5 +1,5 @@
 /**
- * IRForge VibeLang native backend and proof checker.
+ * VibeForge VibeLang native backend and proof checker.
  *
  * Expression grammar (JSON):  int32 literal | "x" | ["bswap", expr] | [op, left, right]
  *   op in add sub mul xor and or shl shr ushr rol  (wrapping int32; shift counts masked by 31,
@@ -355,7 +355,7 @@ export function cost(expr) {
 export function emitAssembly(expr) {
   const body = emitBody(expr);
   const lines = [
-    '/* IRForge VibeLang native backend: int32_t vibe_main(int32_t x), x86-64 SysV leaf function. */',
+    '/* VibeForge VibeLang native backend: int32_t vibe_main(int32_t x), x86-64 SysV leaf function. */',
     `/* expr: ${JSON.stringify(simplify(expr))} */`,
     '#ifndef VIBE_MAIN',
     '#ifdef __APPLE__',

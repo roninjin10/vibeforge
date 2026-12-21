@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Isolate the fixture project's Smithers runtime from IRForge's own version.
+# Isolate the fixture project's Smithers runtime from VibeForge's own version.
 set -euo pipefail
+stock=false
+if [[ ${1:-} == --stock ]]; then stock=true; shift; fi
 base=${1:-build/vibe-test}
 if [[ -e "$base" ]]; then echo "Choose an unused test directory" >&2; exit 1; fi
 mkdir -p "$base"
@@ -16,6 +18,10 @@ pack() {
   npm pack --silent --ignore-scripts "./$repo/$folder"
 }
 pack vibelang 805dc4f74acd2c1b5457ab63716ac1e16490a93b packages/compiler
+if [[ $stock == true ]]; then
+  npm install --ignore-scripts --save-exact --no-audit --no-fund ./*.tgz
+  exit 0
+fi
 pack vibelang-effect c35fadb750d942590bc5a9b9be6189908b557b1d
 pack vibelang-smithers 256cf8d09f6c1799ff304f233fd3f05cec9a79fd
 npm install --ignore-scripts --save-exact --no-audit --no-fund ./*.tgz \

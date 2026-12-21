@@ -1,6 +1,0 @@
-i256 (xor 0 x) = x
-i256 (add x 0) = x
-i64 (add x 0) = x
-i64 (mul x 1) = x
-i32 (and x 4294967295) = x
-i32 (or x 0) = x

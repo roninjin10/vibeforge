@@ -47,11 +47,11 @@ def paired(path, control):
         lines.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
     return f"""
     <section style="margin-top:16px">
-    <h2>Follow-up · IRForge vs {name}</h2>
+    <h2>Follow-up · VibeForge vs {name}</h2>
     <p>Both servers stayed warm. Each took turns going first in {len(data)//4}
-    back-to-back pairs per route. The ratio compares IRForge to Bun within
-    each pair. A ratio above 1 means higher throughput for IRForge.</p>
-    <div class="wrap"><table><thead><tr><th>Workload</th><th>IRForge req/s</th>
+    back-to-back pairs per route. The ratio compares VibeForge to Bun within
+    each pair. A ratio above 1 means higher throughput for VibeForge.</p>
+    <div class="wrap"><table><thead><tr><th>Workload</th><th>VibeForge req/s</th>
     <th>{name} req/s</th><th>Median ratio</th><th>Range</th></tr></thead>
     <tbody>{"".join(lines)}</tbody></table></div></section>"""
 

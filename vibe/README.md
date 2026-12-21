@@ -1,6 +1,6 @@
 # VibeLang to x86-64
 
-IRForge takes a project and entry point. It loads the project's actual
+VibeForge takes a project and entry point. It loads the project's actual
 VibeLang compiler and selected plugins, gets a checked TypeScript program,
 and makes one compilation record containing projected sources, emitted
 modules, options, plugin names and the entry point. This lets Fable see
@@ -13,14 +13,14 @@ The target is x86-64. Choose the backend explicitly.
 | Mode | What runs | Correctness boundary |
 | --- | --- | --- |
 | Default | [Bun AOT](https://bun.com/docs/compiler/aot) compiles the bundled application into a standalone executable with its runtime. | VibeLang and TypeScript diagnostics, plus supplied differential cases and suite. |
-| `--kernel main` | IRForge lowers an exported pure integer function, emits x86-64 assembly and links a small C argument driver. No Bun runtime in the output. | Z3 checks expression equivalence. The executable also runs against the original JS implementation. |
+| `--kernel main` | VibeForge lowers an exported pure integer function, emits x86-64 assembly and links a small C argument driver. No Bun runtime in the output. | Z3 checks expression equivalence. The executable also runs against the original JS implementation. |
 
-Both modes produce a Bun AOT control by default. The direct backend has no LLVM IR
-stage. It uses Clang as the assembler and linker driver. The compiler itself
+Both modes produce a Bun AOT control by default. The direct backend
+uses Clang as the assembler and linker driver. The compiler itself
 is a Node/Effect program coordinated by Smithers. General applications still
 depend on Bun's code generator. Arbitrary TypeScript, objects, allocation,
 async execution, Effect and durable workflows do not yet have a separate
-IRForge runtime or general native lowering.
+VibeForge runtime or general native lowering.
 
 ## Quick native builds and bulk processing
 
@@ -54,9 +54,22 @@ The build compares packed and text output against JavaScript. The ordinary
 `--bench` option times text commands including startup. Use the
 [throughput benchmark](PERFORMANCE.md) to measure in-memory processing.
 
+## Run the public example
+
+Run `npm ci && npm run demo` from the repository root. The demo fetches the
+pinned public VibeLang compiler into `build/vibe-demo`, compiles the
+[two-file example](fixtures/stock/index.ts) with the [verified chain](fixtures/passes.json)
+and runs `build/add7 35`. It works without a model or Bun.
+Use `vibe/setup-test.sh --stock` for a standalone public compiler fixture
+in `build/vibe-test`.
+
 ## Reproduce the three examples
 
-Run from the IRForge root. Use Node 26.15.1, npm, Clang, Z3, the file utility
+The full integration suite below also needs access to two private plugin
+repositories, vibelang-effect and vibelang-smithers. Use a fresh directory
+if you previously ran the stock-only setup.
+
+Run from the VibeForge root. Use Node 26.15.1, npm, Clang, Z3, the file utility
 and an x64 build of Bun 1.5.0 or compatible. On Apple Silicon, use Rosetta
 and set X64_BUN to the absolute path of an x64 Bun binary. On an x86-64
 host it defaults to bun on PATH. macOS was exercised. The ELF path is
@@ -83,7 +96,7 @@ The test project has its own Smithers rc.23 packages, separate from the
 compiler workflow's rc.28. Keep the project's package.json in ESM mode.
 
 For your own project, install the matching VibeLang compiler and plugins
-there, then run the following command from IRForge.
+there, then run the following command from VibeForge.
 
 ```sh
 node vibe/build.mjs path/to/app/src/index.vibe \
@@ -228,7 +241,7 @@ These results mainly measure the cost of carrying and starting a runtime
 for a tiny function. Both native candidates were 8,584 bytes. The savings
 against Bun cannot be attributed to the XOR simplification alone. The
 Smithers search measured size only. Neither result establishes a general
-speed advantage over LLVM or Bun.
+speed advantage over Bun.
 
 ## Resident compiler
 
