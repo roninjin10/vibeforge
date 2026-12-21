@@ -1,0 +1,107 @@
+{
+  "vibelang": "0.1.0-dev.0",
+  "typescript": "6.0.3",
+  "target": "x86_64-darwin",
+  "map": null,
+  "entry": "index.vibe",
+  "plugins": [
+    "vibelang-effect"
+  ],
+  "files": [
+    "index.vibe"
+  ],
+  "toolchain": [
+    "darwin",
+    "v26.15.1",
+    "1.5.0+9749a871ac9f4fec0bc51eea60116890314e5e37"
+  ],
+  "baseline": {
+    "id": "7f1256c603c35979db011a398ede127fcfb9f46c1f33cafe758eb9e38334d8d6",
+    "compileMs": 1087.4437500000004,
+    "bytes": 67064370,
+    "backend": "aot",
+    "runtimeMs": 423.0791250000002
+  },
+  "winner": {
+    "id": "7cf448028c7dc3e6b56ec3167f7deb7cf18eb7e13fe591a6a4b8f96c0b171548",
+    "compileMs": 534.2916670000013,
+    "bytes": 58461634,
+    "backend": "aot",
+    "chain": [
+      {
+        "kind": "effects"
+      }
+    ],
+    "evidence": [
+      "1 closed synchronous calls, differential tests only"
+    ],
+    "cost": null,
+    "runtimeMs": 264.38829199999964
+  },
+  "cases": 1,
+  "suite": false,
+  "history": [],
+  "frontend": {
+    "reused": false
+  },
+  "phases": {
+    "frontendMs": 970.4955829999999,
+    "prepareMs": 1221.4090420000002,
+    "evaluateMs": 12258.936375000001
+  },
+  "proofHits": 0,
+  "cache": {
+    "calls": 5,
+    "executed": [
+      "aot",
+      "benchmark",
+      "effects",
+      "aot",
+      "benchmark"
+    ],
+    "replayed": 0
+  },
+  "elapsedMs": 14450.84375,
+  "alternatingMs": [
+    {
+      "baseline": 1640.541,
+      "winner": 1147.97
+    },
+    {
+      "winner": 249.375,
+      "baseline": 543.189
+    },
+    {
+      "baseline": 460.309,
+      "winner": 171.996
+    },
+    {
+      "winner": 189.375,
+      "baseline": 661.562
+    },
+    {
+      "baseline": 498.765,
+      "winner": 206.297
+    },
+    {
+      "winner": 245.197,
+      "baseline": 500.574
+    },
+    {
+      "baseline": 462.91,
+      "winner": 173.381
+    },
+    {
+      "winner": 175.295,
+      "baseline": 462.121
+    },
+    {
+      "baseline": 429.134,
+      "winner": 163.423
+    },
+    {
+      "winner": 162.437,
+      "baseline": 426.341
+    }
+  ]
+}

@@ -263,3 +263,26 @@ proof reuse. On an M4 the six [warm round trips](measurements/session.json)
 for the stock direct example had medians of 214 ms for a fresh CLI,
 56 ms for a resident build and 4.6 ms for ensure. The last measurement is
 only a freshness check. Each run verified the produced executable separately.
+
+### Closed synchronous Effect applications
+
+The opt-in `effects` pass runs after plugin projection. It checks the entire
+single-module program, lowers numeric `gen` helpers consumed by `runSync`,
+threads a statically provided numeric service as an argument, and removes
+the Effect imports. A generator may yield successes and read one service.
+Exports, other imports, unknown calls, escaping effects and unsupported
+control flow reject the proposal. This is a structural restriction with
+differential testing, without a formal JS or Effect semantics proof.
+
+```sh
+cp -R vibe/fixtures/hot build/vibe-test/hot
+node vibe/build.mjs build/vibe-test/hot/index.vibe --out build/hot \
+  --passes vibe/fixtures/hot/passes.json --cases vibe/fixtures/cases.json --bench
+```
+
+On a 50,000-call numeric service loop, [ten alternating process
+runs](measurements/effects.json) on M4 under Rosetta gave 481 ms median
+for the original AOT executable and 182 ms specialized, startup included.
+Every process printed -544692296. The output fell from 67.1 to 58.5 MB.
+The per-artifact compileMs measures only the final backend invocation.
+A verified build still compiles and runs the control on a cold cache.

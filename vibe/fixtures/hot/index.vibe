@@ -1,0 +1,12 @@
+import { Context, Effect } from "effect"
+class Bias extends Context.Service<Bias, number>()("Bias") {}
+effect function score(n: number) {
+  const value = try Effect.succeed(n * 3)
+  const bias = try Effect.service(Bias)
+  return value + bias
+}
+let total = 0
+for (let i = 0; i < 50000; i++) {
+  total = (total + Effect.runSync(Effect.provideService(score(i), Bias, 7))) | 0
+}
+console.log(total)

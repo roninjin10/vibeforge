@@ -2,6 +2,8 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { createRequire } from "node:module"
+import { lowerEffects } from "./effects.mjs"
 import assert from "node:assert/strict"
 const base = resolve(process.argv[2])
 const temp = mkdtempSync(join(base, "irforge-test-"))
@@ -88,6 +90,23 @@ try {
   replace("7 + first")
   assert.ok(compile("effect", [...options, "--allow-tested"]).suite)
   assert.equal(run("effect"), "42")
+  const effects = ["--passes", join(fixtures, "hot/passes.json")]
+  assert.match(compile("effect", effects, true), /disabled pass/)
+  assert.match(compile("effect", [...cases, ...effects]).winner.evidence[0], /closed synchronous/)
+  assert.equal(run("effect"), "42")
+  cpSync(join(fixtures, "hot"), path("hot"), { recursive: true })
+  compile("hot", [...cases, ...effects])
+  assert.equal(run("hot"), "-544692296")
+  const ts = createRequire(join(base, "package.json"))("typescript")
+  const closed = 'import {Effect} from "effect"; function score(n){return Effect.gen(function*(){' +
+    'const x = yield* Effect.succeed(n); return x + 1; });} console.log(Effect.runSync(score(4)));'
+  assert.doesNotMatch(lowerEffects(ts, closed).js, /Effect/)
+  for (const changed of [
+    closed + "score(1);", closed + "export {score};", closed.replace("succeed", "fail"),
+    closed.replace("succeed(n)", "succeed(Math.random())"), closed.replace("runSync", "runPromise"),
+    closed.replace("score(4)", "score({})"), closed.replace("score(n)", "score(Effect)"),
+    closed.replace("const x", "console.log(0); const x"), closed.replace("n);", "unknown);"),
+  ]) assert.throws(() => lowerEffects(ts, changed))
   const smithers = compile("smithers", cases)
   assert.equal(smithers.plugins.length, 2)
   assert.equal(run("smithers"), "[42,42]")

@@ -15,6 +15,7 @@ import { join, resolve, dirname, relative } from "node:path"
 import { parseArgs, isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
 import { createInterface } from "node:readline"
+import { createRequire } from "node:module"
 import { project } from "./project.mjs"
 import { workflow, digest, fileHash, record } from "./cache.mjs"
 
@@ -99,7 +100,7 @@ async function buildOnce(ensure = false) {
   const version = digest(
     JSON.stringify([
       toolchain,
-      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
+      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", "effects.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
         fileHash(join(here, f)),
       ),
     ]),
@@ -270,7 +271,7 @@ async function buildOnce(ensure = false) {
   async function transform(cache, passes) {
     if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
     let expr = info.expr
-    const modules = allowEdits ? structuredClone(info.modules) : info.modules,
+    const modules = passes.length ? structuredClone(info.modules) : info.modules,
       flags = [],
       evidence = []
     for (const pass of passes) {
@@ -279,6 +280,13 @@ async function buildOnce(ensure = false) {
         if (!result.ok) throw Error("unproved transformation: " + result.reason)
         expr = pass.value
         evidence.push("int32 equivalence")
+      } else if (pass?.kind === "effects" && !o.kernel && inputs.length && modules.length === 1) {
+        const { lowerEffects } = await import("./effects.mjs")
+        const ts = createRequire(createRequire(config).resolve("vibelang/package.json"))("typescript")
+        const m = modules[0]
+        const result = await cache("effects", [ts.version, digest(m.js)], () => lowerEffects(ts, m.js))
+        m.js = result.js
+        evidence.push(result.uses + " closed synchronous calls, differential tests only")
       } else if (pass?.kind === "edit" && allowEdits) {
         const m = modules.find((m) => m.path === pass.path)
         if (

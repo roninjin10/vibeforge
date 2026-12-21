@@ -27,3 +27,9 @@ specialize any emitted module with {"kind":"edit","path":"relative.js",
 may fuse computations across files if you can account for all uses. Preserve
 semantics beyond the test set. Test-only edits have no universal proof.
 If there is no improvement available return the incumbent chain.
+
+For a single module with cases, try {"kind":"effects"} when all consumers
+run synchronously on numbers. Look for generator allocations, immediately
+succeeded values and statically provided numeric Context services. Reject
+async boundaries, typed failures, finalizers and unknown consumers. The
+compiler checks the supported grammar and reruns the application cases.
