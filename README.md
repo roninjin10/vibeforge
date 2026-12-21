@@ -15,4 +15,4 @@ npm ci && npm run demo
 # 42
 ```
 
-[Compiler guide](vibe/README.md) · [Benchmarks](vibe/PERFORMANCE.md) · [HTTP](bench/http/README.md)
+[Compiler guide](vibe/README.md) · [CPU](bench/compute/README.md) · [Build times](vibe/PERFORMANCE.md) · [HTTP](bench/http/README.md)
