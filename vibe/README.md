@@ -1,8 +1,9 @@
 # VibeLang to x86-64
 
-VibeForge takes a project and entry point. It loads the project's actual
-VibeLang compiler and selected plugins, gets a checked TypeScript program,
-and makes one compilation record containing projected sources, emitted
+For [plain TypeScript](../examples/vanilla/README.md), VibeForge uses its
+pinned TypeScript frontend. Projects with a local VibeLang compiler use
+that compiler and its selected plugins. Both paths produce a checked
+TypeScript program and one compilation record containing sources, emitted
 modules, options, plugin names and the entry point. This lets Fable see
 cross-file calls and the code produced by syntax plugins. Type declarations
 and dependency implementations in node_modules stay out of the prompt.
@@ -95,8 +96,8 @@ internal project APIs that the legacy vibelang 0.0.x package lacks.
 The test project has its own Smithers rc.23 packages, separate from the
 compiler workflow's rc.28. Keep the project's package.json in ESM mode.
 
-For your own project, install the matching VibeLang compiler and plugins
-there, then run the following command from VibeForge.
+For projects using VibeLang syntax, install the matching compiler and plugins
+in the project, then run the following command from VibeForge.
 
 ```sh
 node vibe/build.mjs path/to/app/src/index.vibe \
@@ -104,13 +105,13 @@ node vibe/build.mjs path/to/app/src/index.vibe \
   --cases vibe/fixtures/cases.json --bench
 ```
 
-The default tsconfig.json location is beside the entry point. The executable
+The nearest ancestor tsconfig.json is used by default. The executable
 and adjacent .json report include the selected build and its evidence.
 See the [Effect](fixtures/effect/index.vibe) and
 [Smithers](fixtures/smithers/index.vibe) samples. The backend can consume other
 project-selected syntax if it lowers through the same APIs to a Bun-bundleable
 application. Check imports, dynamic dependencies, file assets and runtime
-assumptions for each project. Only the three included configurations were run.
+assumptions for each project. See [testing](../TESTING.md) for coverage.
 
 ## Agent loop
 

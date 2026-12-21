@@ -1,8 +1,8 @@
 // Work on VibeLang's final, checked program. Syntax plugins own all parsing
 // before this boundary, including resolution of virtual .vibe.ts paths.
-import { createRequire } from "node:module"
+import { aliasTransformer, frontendFor } from "./frontend.mjs"
 import { dirname, join, relative, resolve, isAbsolute } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import { readFileSync } from "node:fs"
 
 import { digest, fileHash, record } from "./cache.mjs"
@@ -40,14 +40,9 @@ function observe(system) {
 export async function project(entry, config, kernel, incremental) {
   const root = dirname(config)
   const session = incremental?.session
-  const require = createRequire(config)
-  const pkg = require.resolve("vibelang/package.json")
-  const load = (name) => import(pathToFileURL(join(dirname(pkg), "core", name + ".mjs")))
-  const { loadPlugins } = await load("index")
-  const { languageConfig, createProject, configureCompilerHost, toVirtual } = await load("project")
-  const ts = createRequire(pkg)("typescript")
+  const { pkg, ts, inputs, loadPlugins, languageConfig, createProject, configureCompilerHost, toVirtual } =
+    await frontendFor(entry, config)
   const lang = languageConfig(config, root)
-  const inputs = [pkg, ...["index", "project"].map((name) => join(dirname(pkg), "core", name + ".mjs"))]
   const plugins = lang ? await loadPlugins(lang, (path) => inputs.push(path), (url) => {
     inputs.push(fileURLToPath(url))
     return import(url)
@@ -95,6 +90,9 @@ export async function project(entry, config, kernel, incremental) {
   const options = (ctx.compilerOptions = {
     ...settings.options,
     noEmit: false,
+    rootDir: settings.options.rootDir ?? root,
+    // noEmit projects commonly import .ts files. The staged tree contains JS.
+    ...(settings.options.allowImportingTsExtensions && { rewriteRelativeImportExtensions: true }),
     emitDeclarationOnly: false,
     inlineSourceMap: false,
     sourceMap: false,
@@ -142,14 +140,14 @@ export async function project(entry, config, kernel, incremental) {
     names = new Set()
   let start
   const emit = program.emit(undefined, (file, js, bom, onError, sources) => {
-    if (!/\.(?:[cm]?js|json)$/.test(file)) return
+    if (!/\.(?:[cm]?js|jsx|json)$/.test(file)) return
     const path = relative(options.outDir, file)
     if (isAbsolute(path) || path.startsWith("..") || names.has(path)) throw Error("invalid emit path " + path)
     names.add(path)
     const files = (sources ?? []).map((f) => relative(root, physical(f.fileName)))
     if (sources?.some((s) => s.fileName === source.fileName)) start = path
     modules.push({ path, files, js })
-  })
+  }, undefined, false, aliasTransformer(ts, program, options))
   fail(emit.diagnostics)
   if (!start || emit.emitSkipped) throw Error("VibeLang emitted no executable entry")
   const sources = program
@@ -162,7 +160,12 @@ export async function project(entry, config, kernel, incremental) {
     sources,
     plugins: plugins.map((p) => p.plugin.name),
     typescript: ts.version,
-    vibelang: JSON.parse(readFileSync(pkg)).version,
+    vibelang: pkg ? JSON.parse(readFileSync(pkg)).version : null,
+    extends: (settings.options.configFile?.extendedSourceFiles ?? []).map(p => relative(root, p)),
+    declarations: program.getSourceFiles()
+      .filter(f => f.isDeclarationFile && !program.isSourceFileDefaultLibrary(f) &&
+        !program.isSourceFileFromExternalLibrary(f))
+      .map(f => relative(root, f.fileName)),
     compilerOptions: ts.convertToTSConfig(settings, config, ts.sys).compilerOptions,
   }
   if (kernel) info.expr = lowerKernel(ts, program, source, kernel, incremental)
@@ -186,6 +189,7 @@ function lowerKernel(ts, program, source, name, incremental) {
     const s = check.getSymbolAtLocation(node)
     return s && s.flags & ts.SymbolFlags.Alias ? check.getAliasedSymbol(s) : s
   }
+  if (!source.symbol) throw Error("entry has no exported kernel: " + name)
   const exported = check.getExportsOfModule(source.symbol).find((s) => s.name === name)
   const fn = exported?.valueDeclaration
   const reject = (node) => {

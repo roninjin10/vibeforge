@@ -15,13 +15,15 @@ import { join, resolve, dirname, relative } from "node:path"
 import { parseArgs, isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
 import { createInterface } from "node:readline"
-import { createRequire } from "node:module"
+import { findProject, typescriptFor } from "./frontend.mjs"
 import { project } from "./project.mjs"
 import { workflow, digest, fileHash, record } from "./cache.mjs"
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    help: { type: "boolean", short: "h" },
+    check: { type: "boolean" },
     serve: { type: "boolean" },
     "proof-cache": { type: "string" },
     out: { type: "string" },
@@ -34,7 +36,7 @@ const { values: o, positionals } = parseArgs({
     passes: { type: "string" },
     agent: { type: "string" },
     rounds: { type: "string" },
-    trial: { type: "string", default: "1" },
+    trial: { type: "string" },
     cases: { type: "string" },
     test: { type: "string" },
     "allow-tested": { type: "boolean" },
@@ -43,6 +45,26 @@ const { values: o, positionals } = parseArgs({
     "backend-samples": { type: "string" },
   },
 })
+if (o.help) {
+  console.log(`Usage: node vibe/build.mjs ENTRY (--out FILE | --check) [options]
+
+  --project FILE|DIR    Default: nearest tsconfig.json above ENTRY
+  --check               Type-check and validate emit without building or running the application
+  --out FILE            Write an x86-64 executable and FILE.json build report
+  --cases FILE          Compare the bundle and binary on JSON argument lists
+  --test EXECUTABLE     Run a trusted test suite with each binary
+  --incremental ID      Reuse checks for a pinned toolchain and dependencies
+  --state DIR           Change the project cache location
+  --kernel EXPORT       Compile a pure int32 export to native code
+  --direct              Skip Bun for a supported kernel
+  --bench               Measure execution with --cases or --kernel
+
+See vibe/README.md for sessions, passes, agents and benchmarking.`)
+  process.exit(0)
+}
+if (o.check && Object.keys(o).some(k => !["check", "project", "kernel"].includes(k)))
+  throw Error("--check accepts only ENTRY, --project and --kernel")
+o.trial ??= "1"
 const runs = Number(o["backend-samples"] ?? 1)
 if (![1, 3, 5, 7].includes(runs)) throw Error("--backend-samples must be 1, 3, 5 or 7")
 function timeBackend(output, emit) {
@@ -57,25 +79,34 @@ function timeBackend(output, emit) {
   return { median, times: runs > 1 ? times : undefined }
 }
 const rounds = Number(o.rounds ?? (o.agent ? 1 : 0))
-if (positionals.length !== 1 || !o.out || !Number.isInteger(rounds) || rounds < 0 || (rounds && !o.agent))
+if (positionals.length !== 1 || (!o.out && !o.check) || !Number.isInteger(rounds) || rounds < 0 || (rounds && !o.agent))
   throw Error(
-    "vibe/build.mjs ENTRY --out BINARY [--project tsconfig.json] [--kernel main] [--agent fable --rounds 2]",
+    "vibe/build.mjs ENTRY (--out BINARY | --check) [--project tsconfig.json] [--kernel main] [--agent fable --rounds 2]",
   )
 if (o.direct && !o.kernel) throw Error("--direct requires --kernel")
 if (o.ssse3 && !o.map) throw Error("--ssse3 requires --map")
 if (o.map && !o.kernel) throw Error("--map requires --kernel")
 if (o.kernel && !/^[A-Za-z_$][\w$]*$/.test(o.kernel)) throw Error("invalid export")
 const entry = resolve(positionals[0]),
-  config = resolve(o.project ?? join(dirname(entry), "tsconfig.json"))
+  config = findProject(entry, o.project)
 const root = dirname(config),
   state = resolve(o.state ?? join(root, ".irforge/vibe")),
-  out = resolve(o.out)
+  out = o.check ? null : resolve(o.out)
 const here = import.meta.dirname,
   bun = process.env.X64_BUN ?? "bun"
 const read = (p) => readFileSync(p, "utf8")
-const json = (p) => JSON.parse(read(p))
+const json = (path) => {
+  const input = read(path)
+  try {
+    return JSON.parse(input)
+  } catch (error) {
+    throw Error("invalid JSON in " + path + ": " + error.message)
+  }
+}
 const cmd = (exe, args, opts = {}) => {
   const r = spawnSync(exe, args, { encoding: "utf8", maxBuffer: 96 * 1024 * 1024, timeout: 180000, ...opts })
+  if (r.error?.code === "ENOENT" && exe === bun)
+    throw Error("Bun not found. Install x64 Bun 1.5+ or set X64_BUN to its absolute path.")
   if (r.error) throw r.error
   if (r.status !== 0) throw Error(exe + " failed " + (r.signal ?? r.status) + " " + r.stderr.slice(-3000))
   return r.stdout
@@ -90,18 +121,45 @@ async function buildOnce(ensure = false) {
   if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
   const frontend = { reused: false }
   const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend, session })
+  frontend.kind = info.vibelang ? "vibelang" : "typescript"
   const checkedAt = performance.now()
   const { emitAssembly, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
   const { emitBlocks } = o.map ? await import("./vector.mjs") : {}
   if (o.kernel) validate(info.expr)
+  if (o.check) return {
+    checked: true, entry: relative(root, entry), project: config, files: info.sources.map(f => f.name),
+    typescript: info.typescript, vibelang: info.vibelang, plugins: info.plugins,
+  }
   const outputs = [out, out + ".json"]
-  if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
+  const protectedPaths = new Set([
+    entry, config, join(root, "package.json"), join(root, "vibe.config.json"),
+    ...info.sources.map(s => resolve(root, s.name)),
+    ...info.declarations.map(name => resolve(root, name)),
+    ...info.extends.map(name => resolve(root, name)),
+    ...[o.cases, o.test, o.passes, o.agent !== "fable" && o.agent].filter(Boolean).map(name => resolve(name)),
+  ])
+  if (outputs.some(p => protectedPaths.has(p)))
     throw Error("refusing to overwrite a compiler input")
+  if (outputs.some(p => existsSync(p) && !statSync(p).isFile()))
+    throw Error("output and build report must be regular files")
+  const seed = o.passes ? json(o.passes) : []
+  const inputs = o.cases ? json(o.cases) : []
+  if (!Array.isArray(inputs) || inputs.some((c) => !Array.isArray(c) || c.some((x) => typeof x !== "string")))
+    throw Error("cases must be an array of argv arrays")
+  const allowEdits = Boolean(o["allow-tested"] && o.test && inputs.length > 0 && !o.kernel)
+  if (o["allow-tested"] && !allowEdits)
+    throw Error("test-only rewrites require a general program, --test and --cases")
+  if (o.bench && !o.kernel && !inputs.length) throw Error("--bench needs --cases for general programs")
+  const test = o.test ? resolve(o.test) : null
   function detect() {
     const [arch, bunVersion, revision] = o.direct
       ? [null, "node", process.version]
       : cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
-    if (!o.direct && arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
+    if (!o.direct) {
+      const [major, minor] = (bunVersion ?? "").split(".").map(Number)
+      if (arch !== "x64" || !(major > 1 || (major === 1 && minor >= 5)))
+        throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
+    }
     const toolchain = [
       process.platform,
       process.version,
@@ -114,20 +172,11 @@ async function buildOnce(ensure = false) {
   const version = digest(
     JSON.stringify([
       toolchain,
-      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", "effects.mjs", "http.mjs", "reduce.cc", "reduce.smt2", "island.js", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
+      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", "frontend.mjs", "effects.mjs", "http.mjs", "reduce.cc", "reduce.smt2", "island.js", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
         fileHash(join(here, f)),
       ),
     ]),
   )
-  const seed = o.passes ? json(o.passes) : []
-  const inputs = o.cases ? json(o.cases) : []
-  if (!Array.isArray(inputs) || inputs.some((c) => !Array.isArray(c) || c.some((x) => typeof x !== "string")))
-    throw Error("cases must be an array of argv arrays")
-  const allowEdits = Boolean(o["allow-tested"] && o.test && inputs.length > 0 && !o.kernel)
-  if (o["allow-tested"] && !allowEdits)
-    throw Error("test-only rewrites require a general program, --test and --cases")
-  if (o.bench && !o.kernel && !inputs.length) throw Error("--bench needs --cases for general programs")
-  const test = o.test ? resolve(o.test) : null
   const prompt = read(join(here, "fable.md"))
   const suiteKey = digest(JSON.stringify([inputs, test && fileHash(test), o.trial]))
 
@@ -297,7 +346,7 @@ async function buildOnce(ensure = false) {
         evidence.push("int32 equivalence")
       } else if (pass?.kind === "http" && !o.kernel && test && modules.length === 1) {
         const { lowerHttp } = await import("./http.mjs")
-        const ts = createRequire(createRequire(config).resolve("vibelang/package.json"))("typescript")
+        const ts = typescriptFor(config)
         let island
         if (pass.features?.includes("decode")) {
           const solver = process.env.VIBE_Z3 ?? "z3"
@@ -331,7 +380,7 @@ async function buildOnce(ensure = false) {
         evidence.push("Hono application suite " + JSON.stringify(lowered.counts))
       } else if (pass?.kind === "effects" && !o.kernel && inputs.length && modules.length === 1) {
         const { lowerEffects } = await import("./effects.mjs")
-        const ts = createRequire(createRequire(config).resolve("vibelang/package.json"))("typescript")
+        const ts = typescriptFor(config)
         const m = modules[0]
         const result = await cache("effects", [ts.version, digest(m.js)], () => lowerEffects(ts, m.js))
         m.js = result.js

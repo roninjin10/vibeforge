@@ -10,11 +10,13 @@
     "demo": "bash vibe/demo.sh",
     "vibe": "node vibe/build.mjs",
     "test:vibe": "node --test vibe/*.test.mjs",
-    "test:vibe:integration": "node vibe/check.mjs build/vibe-test"
+    "test:vibe:integration": "node vibe/check.mjs build/vibe-test",
+    "test:vanilla": "node --test vibe/integration/vanilla.test.mjs"
   },
   "dependencies": {
     "@smthrs/flows": "1.0.0-rc.28",
     "@smthrs/platform-node": "1.0.0-rc.28",
-    "effect": "4.1.1"
+    "effect": "4.1.1",
+    "typescript": "6.0.3"
   }
 }
