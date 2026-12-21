@@ -100,7 +100,7 @@ async function buildOnce(ensure = false) {
   const version = digest(
     JSON.stringify([
       toolchain,
-      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", "effects.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
+      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", "effects.mjs", "http.mjs", "reduce.cc", "reduce.smt2", "island.js", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
         fileHash(join(here, f)),
       ),
     ]),
@@ -270,7 +270,7 @@ async function buildOnce(ensure = false) {
   }
   async function transform(cache, passes) {
     if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
-    let expr = info.expr
+    let expr = info.expr, nativeMs = 0
     const modules = passes.length ? structuredClone(info.modules) : info.modules,
       flags = [],
       evidence = []
@@ -280,6 +280,39 @@ async function buildOnce(ensure = false) {
         if (!result.ok) throw Error("unproved transformation: " + result.reason)
         expr = pass.value
         evidence.push("int32 equivalence")
+      } else if (pass?.kind === "http" && !o.kernel && test && modules.length === 1) {
+        const { lowerHttp } = await import("./http.mjs")
+        const ts = createRequire(createRequire(config).resolve("vibelang/package.json"))("typescript")
+        let island
+        if (pass.features?.includes("decode")) {
+          const solver = process.env.VIBE_Z3 ?? "z3"
+          const lemmas = join(here, "reduce.smt2")
+          const key = digest(JSON.stringify(["reduce", fileHash(lemmas), fileHash(join(here, "reduce.cc")),
+            cmd(solver, ["--version"])]))
+          const proof = record(proofRoot, key)
+          if (proof.read()?.proved) proofHits++
+          else {
+            const checks = cmd(solver, [lemmas]).trim().split(/\s+/)
+            if (checks.length !== 4 || checks.some(c => c !== "unsat")) throw Error("unproved reduction lemmas")
+            proof.write({ proved: true })
+          }
+          evidence.push("Z3 byte intervals, digit and sum bounds only")
+          const flags = [...platformFlags, "-O3", "-std=c++17", "-fPIC",
+            ...(process.platform === "darwin" ? ["-dynamiclib", "-Wl,-install_name,@rpath/projection.dylib"] : ["-shared"])]
+          const library = await cache("native-island", [cmd("clang++", ["--version"]), flags], () => {
+            const lib = join(temp, "projection")
+            const started = performance.now()
+            cmd("clang++", [...flags, join(here, "reduce.cc"), "-o", lib])
+            return { image: readFileSync(lib).toString("base64"), ms: performance.now() - started }
+          })
+          nativeMs += library.ms
+          island = read(join(here, "island.js")).replace("__IR_IMAGE__", library.image)
+        }
+        const m = modules[0]
+        const lowered = await cache("http", [ts.version, digest(m.js), pass.features, island && digest(island)],
+          () => lowerHttp(ts, m.js, pass.features, island))
+        m.js = lowered.js
+        evidence.push("Hono application suite " + JSON.stringify(lowered.counts))
       } else if (pass?.kind === "effects" && !o.kernel && inputs.length && modules.length === 1) {
         const { lowerEffects } = await import("./effects.mjs")
         const ts = createRequire(createRequire(config).resolve("vibelang/package.json"))("typescript")
@@ -322,7 +355,7 @@ async function buildOnce(ensure = false) {
         expr = folded
       }
     }
-    return { expr, modules, flags, evidence, optimization }
+    return { expr, modules, flags, evidence, optimization, nativeMs }
   }
   let completed
   async function main(cache, stats) {
@@ -348,7 +381,7 @@ async function buildOnce(ensure = false) {
       control.runtimeMs = await runtime(cache, control)
     }
     async function evaluate(chain) {
-      const { expr, modules, flags, evidence, optimization } = await transform(cache, chain)
+      const { expr, modules, flags, evidence, optimization, nativeMs } = await transform(cache, chain)
       const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
       if (result.id !== control?.id) verify(result.path)
       if (o.map) {
@@ -361,6 +394,7 @@ async function buildOnce(ensure = false) {
       }
       return {
         ...result,
+        nativeMs,
         chain,
         evidence,
         optimization,
@@ -377,6 +411,7 @@ async function buildOnce(ensure = false) {
         round,
         program: info,
         allowEdits: !!allowEdits,
+        httpSuite: Boolean(test && !o.kernel),
         cases: inputs.length,
         kernel: o.kernel,
         incumbent: publicInfo(best),

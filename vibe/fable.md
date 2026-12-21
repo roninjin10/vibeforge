@@ -33,3 +33,12 @@ run synchronously on numbers. Look for generator allocations, immediately
 succeeded values and statically provided numeric Context services. Reject
 async boundaries, typed failures, finalizers and unknown consumers. The
 compiler checks the supported grammar and reruns the application cases.
+
+With httpSuite enabled, a checked single-module Hono server may use
+{"kind":"http","features":["routes","encode","decode"]} or a subset.
+Use routes for plain constant handlers and guarded decimal IDs, encode
+for repeated rows of validated lowercase strings, decode for fixed-length
+items with bounded integer IDs and a checksum. Budget for the additional
+native build and image. When feedback shows a regression, remove the
+responsible feature. Require full fallback for uncommon shapes and never
+memoize input values, checksums or responses.

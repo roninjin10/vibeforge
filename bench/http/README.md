@@ -132,3 +132,52 @@ adjust LENGTH, ROUNDS and CONNECTIONS, for example LENGTH=15s.
 The report requires all six implementations with the same number of
 rounds and connections. It takes the median per route and implementation.
 It also displays each run's p50 and p99 latency separately.
+
+## Paired comparison with compiler specialization
+
+We compared two IRForge builds of the same pinned Hono source on the M4,
+both x86-64 under Rosetta. Only the listening port and pass chain differed.
+The table shows [six rounds](specialized.jsonl) with 16 keep-alive connections
+and two seconds of timed load per server per route, 7,566,312 timed requests
+in total. Both servers stayed up. Route order rotated and each pair alternated
+which server went first. Throughput is higher-is-better. P99 latency is
+lower-is-better. Each column is a median. The paired change takes the median
+of six within-round ratios, so it can differ from dividing the two medians.
+
+| Route | Control req/s | Specialized req/s | Paired change | Wins | Control p99 ms | Specialized p99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Empty GET | 78,175 | 73,674 | +5.9% | 4/6 | 0.540 | 0.534 |
+| Empty POST | 83,995 | 87,640 | +5.8% | 5/6 | 0.460 | 0.450 |
+| ID | 72,119 | 81,217 | +13.2% | 6/6 | 0.561 | 0.486 |
+| Serialize | 54,461 | 66,867 | +27.3% | 6/6 | 0.745 | 0.648 |
+| Parse | 22,026 | 36,225 | +64.1% | 6/6 | 1.709 | 1.119 |
+| Upload | 950 | 921 | −2.1% | 2/6 | 33.798 | 33.733 |
+
+The [first native parser](scalar.jsonl) lost all six parse pairs (median
+ratio 0.632). Revalidating recurring layouts with SSE2 reversed that loss.
+The final executable grew from 60.66 to 62.36 MB. The test payload varies
+IDs but is particularly favorable to stable layouts. Highly variable layouts
+can incur the original parser cost. Empty GET results disagree depending on
+how the median is computed. Upload has no specialized handler. These runs
+had substantial machine noise. Compare within rounds only and avoid ranking
+these numbers against the earlier language comparison. No feature is on by
+default.
+
+After the standard fixture setup, run from the repository root with X64_BUN
+set to the x64 Bun binary.
+
+```sh
+node bench/http/check.mjs
+node vibe/build.mjs build/http/ts/app.ts --out build/http/full \
+  --passes bench/http/full.json --test bench/http/verify.py --incremental http1
+sed 's/port: 3000/port: 3001/' build/http/ts/app.ts > build/http/ts/alt.ts
+sed 's/app.ts/alt.ts/' build/http/ts/tsconfig.json > build/http/ts/alt.json
+node vibe/build.mjs build/http/ts/alt.ts --project build/http/ts/alt.json \
+  --state build/http/alt-state --out build/http/control
+(cd build/http && GOMAXPROCS=4 python3 -B ../../bench/http/compare.py > comparison.jsonl)
+```
+
+The suite exercises upstream positive and negative requests plus duplicate
+keys, escaped values, non-integers, query edge cases, response MIME types
+and concurrent payloads exceeding the native scheduling slice. The Go
+client verifies timed bodies byte for byte.

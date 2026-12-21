@@ -286,3 +286,35 @@ for the original AOT executable and 182 ms specialized, startup included.
 Every process printed -544692296. The output fell from 67.1 to 58.5 MB.
 The per-artifact compileMs measures only the final backend invocation.
 A verified build still compiles and runs the control on a cold cache.
+
+### Hono specialization and native execution
+
+Pass `{"kind":"http","features":["routes","encode","decode"]}` with an
+executable `--test` suite. Each requested feature must match. These are
+experimental rules for a single-module Hono 5 server with direct registrations,
+no middleware, unmodified builtins and no dynamic changes to the router.
+Use the pinned dependencies in [the benchmark](../bench/http/README.md).
+The matcher checks the handler AST including input guards. It supports
+different paths, decimal ID widths, seed widths, repetition counts and
+numeric bounds within the supported templates. Other handlers stay on Hono.
+
+* `routes` builds a dispatcher for empty 200 responses and validated IDs.
+* `encode` writes one JSON row and repeats it for plain, validated lowercase
+  seeds. Unusual methods, escaped values and extra parameters fall through.
+* `decode` embeds a C++17 x86-64 projection in the executable. Bun loads it
+  from a private temporary directory at startup, then removes the file.
+  This needs clang++, Z3, Bun FFI and a temp volume permitting native loads.
+  One borrowed buffer call handles typical requests. Above 64 KiB the
+  event loop resumes the native scanner in slices using 160 bytes of
+  request-local state. Bun still owns HTTP, scheduling and the full input.
+  The scanner projects bounded integer IDs without creating an object graph.
+  One worker-local SSE2 layout (roughly 65 KiB) rechecks every byte and reads
+  fresh IDs on a match. Unsupported syntax or bounds use the JS parser on the
+  original bytes. No request pointers survive a call.
+
+`SANITIZE=1 node --test vibe/reduce.test.mjs` runs the scalar, streaming,
+SIMD and JS comparisons with address and undefined behavior sanitizers.
+`node bench/http/check.mjs` exercises the matching and rejection rules.
+Z3 proves the [local range and arithmetic lemmas](reduce.smt2) for decode.
+The correspondence to C++, the JS rewrite and application equivalence
+remain test-based. Treat compiler caches and the test suite as trusted.
