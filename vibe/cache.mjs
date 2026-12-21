@@ -31,7 +31,7 @@ export function record(state, key) {
 
 // Keep a compact index of the last build's Smithers receipts. We still run
 // the build logic, including artifact hashing, cases and suites, on every hit.
-export async function workflow(state, version, body) {
+export async function workflow(state, version, body, session) {
   const index = record(state, "steps-" + version)
   const previous = index.read() ?? {}
   const current = {}
@@ -42,8 +42,9 @@ export async function workflow(state, version, body) {
     stats.calls++
     let value = current[key] ?? previous[key]
     if (value === undefined) {
-      store ??= (await import("./flow.mjs")).openStore(state, version, stats)
-      value = await store.get(kind, key, compute)
+      store ??= session?.stores.get(version) ?? (await import("./flow.mjs")).openStore(state, version)
+      session?.stores.set(version, store)
+      value = await store.get(kind, key, compute, stats)
     } else stats.replayed++
     current[key] = value
     return JSON.parse(value)
@@ -52,6 +53,6 @@ export async function workflow(state, version, body) {
     await body(cached, stats)
     if (store) index.write(current)
   } finally {
-    await store?.dispose()
+    if (!session) await store?.dispose()
   }
 }

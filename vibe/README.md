@@ -229,3 +229,37 @@ for a tiny function. Both native candidates were 8,584 bytes. The savings
 against Bun cannot be attributed to the XOR simplification alone. The
 Smithers search measured size only. Neither result establishes a general
 speed advantage over LLVM or Bun.
+
+## Resident compiler
+
+For a trusted project with pinned dependencies, run the build command with
+`--incremental TOOLCHAIN_ID --serve`. Send one JSON line at a time to stdin.
+Each build replies with one report or an error. EOF or `{"action":"close"}`
+disposes the session. No port is opened.
+
+* `{"action":"build"}` keeps tool detection, unchanged TypeScript parse
+  trees and Smithers workers resident. It still checks inputs, rebundles
+  and runs the requested correctness checks. A changed source triggers
+  full diagnostics. For direct kernels, function summaries are keyed by
+  the declaration, resolved callees and input signedness. A changed
+  callee invalidates callers. The final executable is linked as a unit.
+* `{"action":"ensure"}` checks the frontend inputs and published artifact
+  digests against this process's last validated build. An unchanged result
+  returns `ensured: true` without bundling or executing the program. This
+  requires immutable dependencies and tools for the session, including all
+  external assets, plugins, environment inputs and Bun package resolution.
+  Restart after changing these. Explicit suites, cases, benchmarks or agent
+  searches require `build`. Failed builds leave the last good binary intact.
+
+`--proof-cache PATH` shares successful int32 checks between trusted projects.
+The key includes both expressions, the proof checker source and solver version.
+Keep this directory private. A bad or missing checksum triggers normal lookup.
+Only deterministic compiler work belongs on the development path. Agent
+searches remain opt-in.
+
+Run `node vibe/session-check.mjs build/vibe-test` to exercise cache reuse,
+edits, failed diagnostics, restoration, artifact damage and cross-state
+proof reuse. On an M4 the six [warm round trips](measurements/session.json)
+for the stock direct example had medians of 214 ms for a fresh CLI,
+56 ms for a resident build and 4.6 ms for ensure. The last measurement is
+only a freshness check. Each run verified the produced executable separately.

@@ -14,12 +14,15 @@ import {
 import { join, resolve, dirname, relative } from "node:path"
 import { parseArgs, isDeepStrictEqual } from "node:util"
 import { spawnSync } from "node:child_process"
+import { createInterface } from "node:readline"
 import { project } from "./project.mjs"
-import { workflow, digest, fileHash } from "./cache.mjs"
+import { workflow, digest, fileHash, record } from "./cache.mjs"
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    serve: { type: "boolean" },
+    "proof-cache": { type: "string" },
     out: { type: "string" },
     project: { type: "string" },
     direct: { type: "boolean" },
@@ -62,349 +65,410 @@ const cmd = (exe, args, opts = {}) => {
   if (r.status !== 0) throw Error(exe + " failed " + (r.signal ?? r.status) + " " + r.stderr.slice(-3000))
   return r.stdout
 }
-const start = performance.now()
-if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
-const frontend = { reused: false }
-const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend })
-const { emitAssembly, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
-const { emitBlocks } = o.map ? await import("./vector.mjs") : {}
-if (o.kernel) validate(info.expr)
-const outputs = [out, out + ".json"]
-if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
-  throw Error("refusing to overwrite a compiler input")
-const [arch, bunVersion, revision] = o.direct
-  ? [null, "node", process.version]
-  : cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
-if (!o.direct && arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
-const toolchain = [
-  process.platform,
-  process.version,
-  bunVersion + "+" + revision,
-  ...(o.kernel ? [cmd("clang", ["--version"]), cmd(process.env.VIBE_Z3 ?? "z3", ["--version"])] : []),
-]
-const version = digest(
-  JSON.stringify([
-    toolchain,
-    ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
-      fileHash(join(here, f)),
-    ),
-  ]),
-)
-const seed = o.passes ? json(o.passes) : []
-const inputs = o.cases ? json(o.cases) : []
-if (!Array.isArray(inputs) || inputs.some((c) => !Array.isArray(c) || c.some((x) => typeof x !== "string")))
-  throw Error("cases must be an array of argv arrays")
-const allowEdits = Boolean(o["allow-tested"] && o.test && inputs.length > 0 && !o.kernel)
-if (o["allow-tested"] && !allowEdits)
-  throw Error("test-only rewrites require a general program, --test and --cases")
-if (o.bench && !o.kernel && !inputs.length) throw Error("--bench needs --cases for general programs")
-const test = o.test ? resolve(o.test) : null
-const prompt = read(join(here, "fable.md"))
-const suiteKey = digest(JSON.stringify([inputs, test && fileHash(test), o.trial]))
+// A session owns exactly one immutable toolchain, project and set of options.
+// The line protocol deliberately has no network listener.
+if (o.serve && !o.incremental) throw Error("--serve requires --incremental TOOLCHAIN_ID")
+const session = o.serve ? { stores: new Map() } : undefined
 
-const samples = [-2147483648, -2147483647, -123, -1, 0, 1, 7, 31, 32, 123, 2147483646, 2147483647]
-let rng = 42
-for (let i = 0; i < 512; i++) samples.push((rng = (Math.imul(rng, 1664525) + 1013904223) | 0))
-if (o.map) samples.push(-1, 0, 1)
-if (o.kernel) inputs.unshift(samples.map(String))
-const temp = mkdtempSync(join(root, ".irforge-stage-"))
-const platformFlags = process.platform === "darwin" ? ["-arch", "x86_64"] : ["-m64"]
-const blobDir = join(state, "objects")
-mkdirSync(blobDir, { recursive: true })
-const staged = join(temp, "output")
-const put = (file, data) => {
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, data)
-}
-const compare = (a, b) => {
-  if (!isDeepStrictEqual(a, b)) throw Error("observable output differs from the original program")
-}
-function runCases(exe, args, capture) {
-  return inputs.map((c) => {
-    const r = spawnSync(exe, [...args, ...c], {
-      cwd: root,
-      encoding: "buffer",
-      timeout: 15000,
-      maxBuffer: 8 * 1024 * 1024,
-    })
-    if (r.error || r.signal) throw Error("execution failed: " + (r.error ?? r.signal))
-    capture?.(c, r.stdout)
-    return [r.status, digest(r.stdout), digest(r.stderr)]
-  })
-}
-function measure(path) {
-  if (!o.bench || !inputs.length) return null
-  const times = []
-  for (let i = 0; i < 6; i++) {
-    const t = performance.now()
-    runCases(path, [])
-    if (i) times.push(performance.now() - t)
+async function buildOnce(ensure = false) {
+  const start = performance.now()
+  if (!["darwin", "linux"].includes(process.platform)) throw Error("supported hosts: macOS and Linux")
+  const frontend = { reused: false }
+  const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend, session })
+  const checkedAt = performance.now()
+  const { emitAssembly, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
+  const { emitBlocks } = o.map ? await import("./vector.mjs") : {}
+  if (o.kernel) validate(info.expr)
+  const outputs = [out, out + ".json"]
+  if (outputs.some((p) => [entry, config, ...info.sources.map((s) => resolve(root, s.name))].includes(p)))
+    throw Error("refusing to overwrite a compiler input")
+  function detect() {
+    const [arch, bunVersion, revision] = o.direct
+      ? [null, "node", process.version]
+      : cmd(bun, ["-e", "console.log(process.arch, Bun.version, Bun.revision)"]).trim().split(" ", 3)
+    if (!o.direct && arch !== "x64") throw Error("set X64_BUN to an x64 Bun 1.5+ executable")
+    const toolchain = [
+      process.platform,
+      process.version,
+      bunVersion + "+" + revision,
+      ...(o.kernel ? [cmd("clang", ["--version"]), cmd(process.env.VIBE_Z3 ?? "z3", ["--version"])] : []),
+    ]
+    return toolchain
   }
-  return times.sort((a, b) => a - b)[2]
-}
-
-async function runtime(cache, artifact) {
-  if (!o.bench || !inputs.length) return null
-  return await cache("benchmark", [artifact.id, suiteKey, inputs], () => measure(artifact.path))
-}
-
-function bundle(modules, flags) {
-  for (const m of modules) {
-    if (["__irforge_bundle.mjs", "__irforge_entry.mjs"].includes(m.path))
-      throw Error("reserved output name " + m.path)
-    put(join(temp, m.path), m.js)
-  }
-  let input = info.entry
-  if (o.kernel) {
-    input = "__irforge_entry.mjs"
-    put(
-      join(temp, input),
-      "import { " +
-        o.kernel +
-        " as call } from " +
-        JSON.stringify("./" + info.entry) +
-        "; for (const a of process.argv.slice(2)) console.log(call(Number(a)|0));",
-    )
-  }
-  if (o.direct) return join(temp, input)
-  const output = join(temp, "__irforge_bundle.mjs")
-  cmd(
-    bun,
-    [
-      "build",
-      "./" + input,
-      "--target=bun",
-      "--outfile",
-      output,
-      ...(flags.includes("minify") ? ["--minify"] : []),
-    ],
-    { cwd: temp },
+  const toolchain = session ? session.toolchain ??= detect() : detect()
+  const version = digest(
+    JSON.stringify([
+      toolchain,
+      ...["build.mjs", "flow.mjs", "cache.mjs", "project.mjs", ...(o.kernel ? ["native.mjs", "vector.mjs", "driver.c"] : [])].map((f) =>
+        fileHash(join(here, f)),
+      ),
+    ]),
   )
-  return output
-}
-async function compile(cache, expr, modules, flags, prebuilt) {
-  const assembly = expr !== undefined ? emitAssembly(expr) + (o.map ? emitBlocks(expr, { ssse3: o.ssse3 }) : "") : undefined
-  const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
-  const source = assembly ?? read(js)
-  const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
-  let built
-  function build() {
-    const t = performance.now()
-    if (assembly) {
-      put(join(temp, "program.S"), assembly)
-      cmd("clang", [
-        ...platformFlags, "-Os", ...(o.map ? ["-DVIBE_MAP"] : []),
-        join(here, "driver.c"), join(temp, "program.S"), "-o", staged,
-      ])
-    } else {
-      cmd(
-        bun,
-        [
-          "compile",
-          "--no-script",
-          "./__irforge_bundle.mjs",
-          "--outfile",
-          staged,
-          ...(flags.includes("trim") ? ["--trim"] : []),
-        ],
-        { cwd: temp },
+  const seed = o.passes ? json(o.passes) : []
+  const inputs = o.cases ? json(o.cases) : []
+  if (!Array.isArray(inputs) || inputs.some((c) => !Array.isArray(c) || c.some((x) => typeof x !== "string")))
+    throw Error("cases must be an array of argv arrays")
+  const allowEdits = Boolean(o["allow-tested"] && o.test && inputs.length > 0 && !o.kernel)
+  if (o["allow-tested"] && !allowEdits)
+    throw Error("test-only rewrites require a general program, --test and --cases")
+  if (o.bench && !o.kernel && !inputs.length) throw Error("--bench needs --cases for general programs")
+  const test = o.test ? resolve(o.test) : null
+  const prompt = read(join(here, "fable.md"))
+  const suiteKey = digest(JSON.stringify([inputs, test && fileHash(test), o.trial]))
+
+  if (ensure && (o.agent || o.test || o.bench || o.cases))
+    throw Error("ensure cannot skip explicit tests, measurements or agent work")
+  const signature = session && digest(JSON.stringify([version, seed, suiteKey, info]))
+  if (ensure && session.last?.signature === signature) {
+    const { report, manifest } = session.last
+    if (outputs.every(p => existsSync(p)) && fileHash(out) === report.winner.id &&
+        fileHash(out + ".json") === manifest && (statSync(out).mode & 0o111)) {
+      return { ...report, ensured: true, frontend, proofHits: 0, cache: { calls: 0, executed: [], replayed: 0 },
+        phases: { frontendMs: checkedAt - start }, elapsedMs: performance.now() - start }
+    }
+  }
+  const samples = [-2147483648, -2147483647, -123, -1, 0, 1, 7, 31, 32, 123, 2147483646, 2147483647]
+  let rng = 42
+  for (let i = 0; i < 512; i++) samples.push((rng = (Math.imul(rng, 1664525) + 1013904223) | 0))
+  if (o.map) samples.push(-1, 0, 1)
+  if (o.kernel) inputs.unshift(samples.map(String))
+  const temp = mkdtempSync(join(root, ".irforge-stage-"))
+  const platformFlags = process.platform === "darwin" ? ["-arch", "x86_64"] : ["-m64"]
+  const blobDir = join(state, "objects")
+  mkdirSync(blobDir, { recursive: true })
+  const staged = join(temp, "output")
+  const put = (file, data) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, data)
+  }
+  const compare = (a, b) => {
+    if (!isDeepStrictEqual(a, b)) throw Error("observable output differs from the original program")
+  }
+  function runCases(exe, args, capture) {
+    return inputs.map((c) => {
+      const r = spawnSync(exe, [...args, ...c], {
+        cwd: root,
+        encoding: "buffer",
+        timeout: 15000,
+        maxBuffer: 8 * 1024 * 1024,
+      })
+      if (r.error || r.signal) throw Error("execution failed: " + (r.error ?? r.signal))
+      capture?.(c, r.stdout)
+      return [r.status, digest(r.stdout), digest(r.stderr)]
+    })
+  }
+  function measure(path) {
+    if (!o.bench || !inputs.length) return null
+    const times = []
+    for (let i = 0; i < 6; i++) {
+      const t = performance.now()
+      runCases(path, [])
+      if (i) times.push(performance.now() - t)
+    }
+    return times.sort((a, b) => a - b)[2]
+  }
+
+  async function runtime(cache, artifact) {
+    if (!o.bench || !inputs.length) return null
+    return await cache("benchmark", [artifact.id, suiteKey, inputs], () => measure(artifact.path))
+  }
+
+  function bundle(modules, flags) {
+    for (const m of modules) {
+      if (["__irforge_bundle.mjs", "__irforge_entry.mjs"].includes(m.path))
+        throw Error("reserved output name " + m.path)
+      put(join(temp, m.path), m.js)
+    }
+    let input = info.entry
+    if (o.kernel) {
+      input = "__irforge_entry.mjs"
+      put(
+        join(temp, input),
+        "import { " +
+          o.kernel +
+          " as call } from " +
+          JSON.stringify("./" + info.entry) +
+          "; for (const a of process.argv.slice(2)) console.log(call(Number(a)|0));",
       )
     }
-    const compileMs = performance.now() - t
-    if (!/x86[-_]64/.test(cmd("file", ["-b", staged]))) throw Error("wrong target architecture")
-    const id = fileHash(staged),
-      path = join(blobDir, id)
-    renameSync(staged, path)
-    built = id
-    return { id, compileMs, bytes: statSync(path).size, backend: key.kind }
+    if (o.direct) return join(temp, input)
+    const output = join(temp, "__irforge_bundle.mjs")
+    cmd(
+      bun,
+      [
+        "build",
+        "./" + input,
+        "--target=bun",
+        "--outfile",
+        output,
+        ...(flags.includes("minify") ? ["--minify"] : []),
+      ],
+      { cwd: temp },
+    )
+    return output
   }
-  const receipt = await cache(key.kind, key, build)
-  let path = join(blobDir, receipt.id)
-  if (built !== receipt.id && (!existsSync(path) || fileHash(path) !== receipt.id)) {
-    // Rehydrate an evicted or damaged artifact from the current validated inputs.
-    const repaired = build()
-    path = join(blobDir, repaired.id)
-    return { path, ...repaired }
+  async function compile(cache, expr, modules, flags, prebuilt) {
+    const assembly = expr !== undefined ? emitAssembly(expr) + (o.map ? emitBlocks(expr, { ssse3: o.ssse3 }) : "") : undefined
+    const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
+    const source = assembly ?? read(js)
+    const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
+    let built
+    function build() {
+      const t = performance.now()
+      if (assembly) {
+        put(join(temp, "program.S"), assembly)
+        cmd("clang", [
+          ...platformFlags, "-Os", ...(o.map ? ["-DVIBE_MAP"] : []),
+          join(here, "driver.c"), join(temp, "program.S"), "-o", staged,
+        ])
+      } else {
+        cmd(
+          bun,
+          [
+            "compile",
+            "--no-script",
+            "./__irforge_bundle.mjs",
+            "--outfile",
+            staged,
+            ...(flags.includes("trim") ? ["--trim"] : []),
+          ],
+          { cwd: temp },
+        )
+      }
+      const compileMs = performance.now() - t
+      if (!/x86[-_]64/.test(cmd("file", ["-b", staged]))) throw Error("wrong target architecture")
+      const id = fileHash(staged),
+        path = join(blobDir, id)
+      renameSync(staged, path)
+      built = id
+      return { id, compileMs, bytes: statSync(path).size, backend: key.kind }
+    }
+    const receipt = await cache(key.kind, key, build)
+    let path = join(blobDir, receipt.id)
+    if (built !== receipt.id && (!existsSync(path) || fileHash(path) !== receipt.id)) {
+      // Rehydrate an evicted or damaged artifact from the current validated inputs.
+      const repaired = build()
+      path = join(blobDir, repaired.id)
+      return { path, ...repaired }
+    }
+    return { path, ...receipt }
   }
-  return { path, ...receipt }
-}
-async function transform(cache, passes) {
-  if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
-  let expr = info.expr
-  const modules = allowEdits ? structuredClone(info.modules) : info.modules,
-    flags = [],
-    evidence = []
-  for (const pass of passes) {
-    if (pass?.kind === "expr" && expr !== undefined) {
-      const result = await cache("proof", [expr, pass.value], () => prove(expr, pass.value))
-      if (!result.ok) throw Error("unproved transformation: " + result.reason)
-      expr = pass.value
-      evidence.push("int32 equivalence")
-    } else if (pass?.kind === "edit" && allowEdits) {
-      const m = modules.find((m) => m.path === pass.path)
-      if (
-        !m ||
-        typeof pass.before !== "string" ||
-        !pass.before ||
-        typeof pass.after !== "string" ||
-        m.js.split(pass.before).length !== 2
-      )
-        throw Error("edit must match exactly once")
-      m.js = await cache("edit", [digest(m.js), pass], () => m.js.replace(pass.before, () => pass.after))
-      evidence.push("suite and differential tests only")
-    } else if (["trim", "minify"].includes(pass?.kind) && !o.kernel && inputs.length) {
-      if (flags.includes(pass.kind)) throw Error("duplicate option")
-      flags.push(pass.kind)
-      evidence.push("differential tests only")
-    } else throw Error("unsupported or disabled pass")
+  // Only proven positive obligations can cross application or workflow versions.
+  const proofRoot = resolve(o["proof-cache"] ?? join(state, "proofs"))
+  let proofHits = 0
+  async function equivalent(cache, lhs, rhs) {
+    const key = digest(JSON.stringify([fileHash(join(here, "native.mjs")), toolchain.at(-1), lhs, rhs]))
+    const receipt = record(proofRoot, key)
+    if (receipt.read()?.proved === true) {
+      proofHits++
+      return { ok: true }
+    }
+    const result = await cache("proof", [lhs, rhs], () => prove(lhs, rhs))
+    if (result.ok) receipt.write({ proved: true })
+    return result
   }
-  let optimization
-  if (expr !== undefined) {
-    const folded = simplify(expr)
-    const proposal = propose(folded, { packed: o.map })
-    if (!isDeepStrictEqual(folded, proposal)) {
-      const result = await cache("proof", [expr, proposal], () => prove(expr, proposal))
-      if (result.ok) {
-        optimization = { before: cost(expr), value: proposal, proof: "int32 equivalence" }
-        expr = proposal
+  async function transform(cache, passes) {
+    if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
+    let expr = info.expr
+    const modules = allowEdits ? structuredClone(info.modules) : info.modules,
+      flags = [],
+      evidence = []
+    for (const pass of passes) {
+      if (pass?.kind === "expr" && expr !== undefined) {
+        const result = await equivalent(cache, expr, pass.value)
+        if (!result.ok) throw Error("unproved transformation: " + result.reason)
+        expr = pass.value
+        evidence.push("int32 equivalence")
+      } else if (pass?.kind === "edit" && allowEdits) {
+        const m = modules.find((m) => m.path === pass.path)
+        if (
+          !m ||
+          typeof pass.before !== "string" ||
+          !pass.before ||
+          typeof pass.after !== "string" ||
+          m.js.split(pass.before).length !== 2
+        )
+          throw Error("edit must match exactly once")
+        m.js = await cache("edit", [digest(m.js), pass], () => m.js.replace(pass.before, () => pass.after))
+        evidence.push("suite and differential tests only")
+      } else if (["trim", "minify"].includes(pass?.kind) && !o.kernel && inputs.length) {
+        if (flags.includes(pass.kind)) throw Error("duplicate option")
+        flags.push(pass.kind)
+        evidence.push("differential tests only")
+      } else throw Error("unsupported or disabled pass")
+    }
+    let optimization
+    if (expr !== undefined) {
+      const folded = simplify(expr)
+      const proposal = propose(folded, { packed: o.map })
+      if (!isDeepStrictEqual(folded, proposal)) {
+        const result = await equivalent(cache, expr, proposal)
+        if (result.ok) {
+          optimization = { before: cost(expr), value: proposal, proof: "int32 equivalence" }
+          expr = proposal
+        }
+      }
+      if (!optimization && !isDeepStrictEqual(expr, folded)) {
+        const result = await equivalent(cache, expr, folded)
+        if (!result.ok) throw Error("backend simplification unproved: " + result.reason)
+        expr = folded
       }
     }
-    if (!optimization && !isDeepStrictEqual(expr, folded)) {
-      const result = await cache("proof", [expr, folded], () => prove(expr, folded))
-      if (!result.ok) throw Error("backend simplification unproved: " + result.reason)
-      expr = folded
-    }
+    return { expr, modules, flags, evidence, optimization }
   }
-  return { expr, modules, flags, evidence, optimization }
-}
-async function main(cache, stats) {
-  const original = bundle(info.modules, [])
-  let packed
-  const expected = runCases(o.direct ? process.execPath : bun, [original], (args, stdout) => {
-    if (o.map && args === inputs[0]) {
-      const values = stdout.toString().trim().split("\n").map(Number)
-      if (values.length !== samples.length || values.some(v => (v | 0) !== v)) throw Error("invalid kernel output")
-      packed = Buffer.from(Int32Array.from(values).buffer)
-    }
-  })
-  if (expected.some(([status]) => status !== 0)) throw Error("original program failed a differential case")
-
-  const control = o.direct ? null : await compile(cache, undefined, info.modules, [], original)
-  function verify(path) {
-    compare(runCases(path, []), expected)
-    if (test) cmd(test, [path], { cwd: root })
-  }
-  if (control) {
-    verify(control.path)
-    control.runtimeMs = await runtime(cache, control)
-  }
-  async function evaluate(chain) {
-    const { expr, modules, flags, evidence, optimization } = await transform(cache, chain)
-    const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
-    if (result.id !== control?.id) verify(result.path)
-    if (o.map) {
-      // The text interface has just been checked against JavaScript. Compare
-      // the actual packed output to that same reference, including the tail.
-      const actual = cmd(result.path, ["--binary"], {
-        encoding: "buffer", input: Buffer.from(Int32Array.from(samples).buffer),
-      })
-      compare(actual, packed)
-    }
-    return {
-      ...result,
-      chain,
-      evidence,
-      optimization,
-      cost: expr === undefined ? null : cost(expr),
-      runtimeMs: await runtime(cache, result),
-    }
-  }
-  let best = await evaluate(seed)
-  const history = []
-  const publicInfo = ({ path, ...metrics }) => metrics
-  for (let round = 1; round <= rounds; round++) {
-    const request = {
-      prompt,
-      round,
-      program: info,
-      allowEdits: !!allowEdits,
-      cases: inputs.length,
-      kernel: o.kernel,
-      incumbent: publicInfo(best),
-      history: history.slice(-3),
-    }
-    const fable = o.agent === "fable"
-    const agent = fable ? "claude" : resolve(o.agent)
-    const answer = await cache("agent", [request, suiteKey, fable ? "fable" : fileHash(agent)], () => {
-      const raw = cmd(
-        agent,
-        fable
-          ? [
-              "-p",
-              "--model",
-              "fable",
-              "--effort",
-              "low",
-              "--tools",
-              "",
-              "--no-session-persistence",
-              "--output-format",
-              "json",
-            ]
-          : [],
-        { input: JSON.stringify(request), cwd: temp },
-      )
-      if (!fable) return { text: raw }
-      const r = JSON.parse(raw)
-      if (r.is_error) throw Error(r.result)
-      return { text: r.result, models: Object.keys(r.modelUsage ?? {}) }
+  let completed
+  async function main(cache, stats) {
+    const original = bundle(info.modules, [])
+    const bundledAt = performance.now()
+    let packed
+    const expected = runCases(o.direct ? process.execPath : bun, [original], (args, stdout) => {
+      if (o.map && args === inputs[0]) {
+        const values = stdout.toString().trim().split("\n").map(Number)
+        if (values.length !== samples.length || values.some(v => (v | 0) !== v)) throw Error("invalid kernel output")
+        packed = Buffer.from(Int32Array.from(values).buffer)
+      }
     })
-    let chain
-    try {
-      chain = JSON.parse(answer.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
-      const next = await evaluate(chain)
-      const cheaperChain = next.id === best.id && chain.length < best.chain.length
-      const better =
-        cheaperChain ||
-        next.bytes < best.bytes ||
-        (next.bytes === best.bytes &&
-          (next.cost < best.cost || (next.runtimeMs && next.runtimeMs < best.runtimeMs)))
-      const accepted = Boolean(better) && (!best.runtimeMs || next.runtimeMs <= best.runtimeMs)
-      history.push({ round, models: answer.models, ...publicInfo(next), accepted })
-      if (accepted) best = next
-    } catch (e) {
-      history.push({ round, models: answer.models, chain, rejected: String(e.message).slice(0, 600) })
+    if (expected.some(([status]) => status !== 0)) throw Error("original program failed a differential case")
+
+    const control = o.direct ? null : await compile(cache, undefined, info.modules, [], original)
+    function verify(path) {
+      compare(runCases(path, []), expected)
+      if (test) cmd(test, [path], { cwd: root })
     }
+    if (control) {
+      verify(control.path)
+      control.runtimeMs = await runtime(cache, control)
+    }
+    async function evaluate(chain) {
+      const { expr, modules, flags, evidence, optimization } = await transform(cache, chain)
+      const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
+      if (result.id !== control?.id) verify(result.path)
+      if (o.map) {
+        // The text interface has just been checked against JavaScript. Compare
+        // the actual packed output to that same reference, including the tail.
+        const actual = cmd(result.path, ["--binary"], {
+          encoding: "buffer", input: Buffer.from(Int32Array.from(samples).buffer),
+        })
+        compare(actual, packed)
+      }
+      return {
+        ...result,
+        chain,
+        evidence,
+        optimization,
+        cost: expr === undefined ? null : cost(expr),
+        runtimeMs: await runtime(cache, result),
+      }
+    }
+    let best = await evaluate(seed)
+    const history = []
+    const publicInfo = ({ path, ...metrics }) => metrics
+    for (let round = 1; round <= rounds; round++) {
+      const request = {
+        prompt,
+        round,
+        program: info,
+        allowEdits: !!allowEdits,
+        cases: inputs.length,
+        kernel: o.kernel,
+        incumbent: publicInfo(best),
+        history: history.slice(-3),
+      }
+      const fable = o.agent === "fable"
+      const agent = fable ? "claude" : resolve(o.agent)
+      const answer = await cache("agent", [request, suiteKey, fable ? "fable" : fileHash(agent)], () => {
+        const raw = cmd(
+          agent,
+          fable
+            ? [
+                "-p",
+                "--model",
+                "fable",
+                "--effort",
+                "low",
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+              ]
+            : [],
+          { input: JSON.stringify(request), cwd: temp },
+        )
+        if (!fable) return { text: raw }
+        const r = JSON.parse(raw)
+        if (r.is_error) throw Error(r.result)
+        return { text: r.result, models: Object.keys(r.modelUsage ?? {}) }
+      })
+      let chain
+      try {
+        chain = JSON.parse(answer.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))
+        const next = await evaluate(chain)
+        const cheaperChain = next.id === best.id && chain.length < best.chain.length
+        const better =
+          cheaperChain ||
+          next.bytes < best.bytes ||
+          (next.bytes === best.bytes &&
+            (next.cost < best.cost || (next.runtimeMs && next.runtimeMs < best.runtimeMs)))
+        const accepted = Boolean(better) && (!best.runtimeMs || next.runtimeMs <= best.runtimeMs)
+        history.push({ round, models: answer.models, ...publicInfo(next), accepted })
+        if (accepted) best = next
+      } catch (e) {
+        history.push({ round, models: answer.models, chain, rejected: String(e.message).slice(0, 600) })
+      }
+    }
+    const report = {
+      vibelang: info.vibelang,
+      typescript: info.typescript,
+      target: "x86_64-" + process.platform,
+      map: o.map ? (o.ssse3 ? "ssse3" : "sse2") : null,
+      entry: relative(root, entry),
+      plugins: info.plugins,
+      files: info.sources.map((m) => m.name),
+      toolchain,
+      baseline: control && publicInfo(control),
+      winner: publicInfo(best),
+      cases: inputs.length,
+      suite: !!test,
+      history,
+      frontend,
+      phases: { frontendMs: checkedAt - start, prepareMs: bundledAt - checkedAt,
+        evaluateMs: performance.now() - bundledAt },
+      proofHits,
+      cache: stats,
+      elapsedMs: performance.now() - start,
+    }
+    mkdirSync(dirname(out), { recursive: true })
+    const dest = out + "." + process.pid + ".tmp"
+    copyFileSync(best.path, dest)
+    chmodSync(dest, 0o755)
+    renameSync(dest, out)
+    writeFileSync(dest + ".json", JSON.stringify(report, null, 2) + "\n")
+    renameSync(dest + ".json", out + ".json")
+    completed = report
+    if (session) session.last = { signature, report, manifest: fileHash(out + ".json") }
   }
-  const report = {
-    vibelang: info.vibelang,
-    typescript: info.typescript,
-    target: "x86_64-" + process.platform,
-    map: o.map ? (o.ssse3 ? "ssse3" : "sse2") : null,
-    entry: relative(root, entry),
-    plugins: info.plugins,
-    files: info.sources.map((m) => m.name),
-    toolchain,
-    baseline: control && publicInfo(control),
-    winner: publicInfo(best),
-    cases: inputs.length,
-    suite: !!test,
-    history,
-    frontend,
-    cache: stats,
-    elapsedMs: performance.now() - start,
+  try {
+    await workflow(state, version, main, session)
+    return completed
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
   }
-  mkdirSync(dirname(out), { recursive: true })
-  const dest = out + "." + process.pid + ".tmp"
-  copyFileSync(best.path, dest)
-  chmodSync(dest, 0o755)
-  renameSync(dest, out)
-  writeFileSync(dest + ".json", JSON.stringify(report, null, 2) + "\n")
-  renameSync(dest + ".json", out + ".json")
-  console.log(JSON.stringify(report))
 }
-try {
-  await workflow(state, version, main)
-} finally {
-  rmSync(temp, { recursive: true, force: true })
-}
+
+if (session) {
+  try {
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      try {
+        const action = JSON.parse(line).action
+        if (action === "close") break
+        if (!["build", "ensure"].includes(action)) throw Error("expected build, ensure or close")
+        console.log(JSON.stringify(await buildOnce(action === "ensure")))
+      } catch (error) {
+        console.log(JSON.stringify({ error: error.message }))
+      }
+    }
+  } finally {
+    for (const store of session.stores.values()) await store.dispose()
+  }
+} else console.log(JSON.stringify(await buildOnce()))

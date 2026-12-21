@@ -3,7 +3,7 @@ import { NodeRuntime } from "@smthrs/platform-node"
 import { Cause, Effect, Exit, Layer, ManagedRuntime, References, Schema } from "effect"
 import { join } from "node:path"
 
-export function openStore(state, version, stats) {
+export function openStore(state, version) {
   // The compiler owns the content-addressed artifact store. Smithers persists
   // small receipts instead of copying a full runtime into every history row.
   const pending = new Map()
@@ -25,7 +25,6 @@ export function openStore(state, version, stats) {
       step.toLayer(
         ({ kind, key }) =>
           Effect.promise(async () => {
-            stats.executed.push(kind)
             return JSON.stringify(await pending.get(key)())
           }),
         { implementationVersion: version },
@@ -40,8 +39,11 @@ export function openStore(state, version, stats) {
   )
   const runtime = ManagedRuntime.make(host.pipe(Layer.provide(Layer.succeed(References.MinimumLogLevel, "Warn"))))
   return {
-    async get(kind, key, compute) {
-      pending.set(key, compute)
+    async get(kind, key, compute, stats) {
+      pending.set(key, () => {
+        stats.executed.push(kind)
+        return compute()
+      })
       try {
         const result = await runtime.runPromiseExit(
           run.execute({ kind, key }).pipe(

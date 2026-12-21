@@ -39,6 +39,7 @@ function observe(system) {
 
 export async function project(entry, config, kernel, incremental) {
   const root = dirname(config)
+  const session = incremental?.session
   const require = createRequire(config)
   const pkg = require.resolve("vibelang/package.json")
   const load = (name) => import(pathToFileURL(join(dirname(pkg), "core", name + ".mjs")))
@@ -57,6 +58,11 @@ export async function project(entry, config, kernel, incremental) {
       incremental.id, process.cwd(), process.version, process.platform, entry, config, kernel, ts.version,
       ...[import.meta.filename, join(import.meta.dirname, "cache.mjs"), ...inputs].map(p => [p, fileHash(p)]),
     ]))
+    if (session) {
+      if (session.projectKey && session.projectKey !== key)
+        throw Error("plugin or compiler input changed, restart the session")
+      session.projectKey = key
+    }
     receipt = record(incremental.state, "checked-" + key)
     trace = observe(ts.sys)
     const previous = receipt.read()
@@ -100,6 +106,29 @@ export async function project(entry, config, kernel, incremental) {
     compilerHost.directoryExists = trace.host.directoryExists
     compilerHost.getDirectories = trace.host.getDirectories
   }
+  if (session) {
+    // Reuse parse trees only. Resolve names afresh (including negative
+    // lookups) and ask TypeScript and the plugins for all diagnostics.
+    const files = new Map()
+    const prior = session.trees
+    const optionKey = digest(JSON.stringify(options))
+    incremental.frontend.reusedTrees = 0
+    compilerHost.getSourceFile = (path, language) => {
+      const text = host.readFile(path)
+      if (text === undefined) return
+      const key = digest(JSON.stringify([optionKey, language, text]))
+      const previous = prior?.get(path)
+      if (previous?.key === key) {
+        files.set(path, previous)
+        incremental.frontend.reusedTrees++
+        return previous.source
+      }
+      const source = ts.createSourceFile(path, text, language)
+      files.set(path, { key, source })
+      return source
+    }
+    session.trees = files
+  }
   const program = ts.createProgram({
     rootNames: settings.fileNames.map(toVirtual),
     options,
@@ -136,7 +165,7 @@ export async function project(entry, config, kernel, incremental) {
     vibelang: JSON.parse(readFileSync(pkg)).version,
     compilerOptions: ts.convertToTSConfig(settings, config, ts.sys).compilerOptions,
   }
-  if (kernel) info.expr = lowerKernel(ts, program, source, kernel)
+  if (kernel) info.expr = lowerKernel(ts, program, source, kernel, incremental)
   if (trace) {
     // The Smithers syntax plugin also consults the containing package scope.
     for (const source of sources) {
@@ -151,7 +180,7 @@ export async function project(entry, config, kernel, incremental) {
 
 // Native ABI is intentionally explicit: one pure export called on an int32.
 // Never infer integer semantics from a TypeScript 'number' annotation alone.
-function lowerKernel(ts, program, source, name) {
+function lowerKernel(ts, program, source, name, incremental) {
   const check = program.getTypeChecker()
   const symbol = (node) => {
     const s = check.getSymbolAtLocation(node)
@@ -181,6 +210,10 @@ function lowerKernel(ts, program, source, name) {
       reject(statement)
     }
   }
+  const stats = { reused: [], lowered: [] }
+  if (incremental) incremental.frontend.functions = stats
+  const summaries = new Map()
+  const version = fileHash(import.meta.filename)
   let budget = 512
   const ops = new Map(
     Object.entries({
@@ -194,7 +227,14 @@ function lowerKernel(ts, program, source, name) {
       ">>>": "ushr",
     }),
   )
-  function call(decl, arg, depth) {
+  // Intern an expression with a symbolic parameter. The content identity
+  // includes every resolved callee, independently of the argument at a site.
+  // Rebind only after checking signedness, never across a dynamic dispatch.
+  function instantiate(tree, arg) {
+    if (!Array.isArray(tree)) return tree === "x" ? arg : tree
+    return [tree[0], instantiate(tree[1], arg), instantiate(tree[2], arg)]
+  }
+  function resolveBody(decl, depth) {
     if (
       !decl ||
       !ts.isFunctionDeclaration(decl) ||
@@ -216,10 +256,46 @@ function lowerKernel(ts, program, source, name) {
     )
       reject(p)
     const param = symbol(p.name)
+    const calls = new Map()
+    const links = []
+    function scan(n) {
+      if (--budget < 0) reject(n)
+      if (ts.isCallExpression(n)) {
+        if (!ts.isIdentifier(n.expression) || n.arguments.length !== 1 || n.questionDotToken) reject(n)
+        const target = symbol(n.expression)?.valueDeclaration
+        // Summary keys depend on the resolved declaration, even after
+        // import rebinding. Defer actual instantiation to lower().
+        if (!target || !ts.isFunctionDeclaration(target)) reject(n)
+        const callee = resolveBody(target, depth + 1)
+        calls.set(n, callee)
+        links.push(callee.id)
+      } else if (ts.isIdentifier(n) && symbol(n) !== param) reject(n)
+      if (ts.isCallExpression(n)) scan(n.arguments[0])
+      else ts.forEachChild(n, scan)
+    }
+    const expression = decl.body.statements[0].expression
+    if (!expression) reject(decl)
+    scan(expression)
+    const id = digest(JSON.stringify([version, decl.getText(), links]))
+    return { id, expression, calls, param, label: decl.name?.text ?? name }
+  }
+
+  function call({ id, expression, calls, param, label }, arg) {
+    const key = digest(JSON.stringify([id, arg.signed]))
+    const file = incremental && record(join(incremental.state, "functions"), key)
+    const previous = summaries.get(key) ?? file?.read()
+    const apply = (summary) => {
+      summaries.set(key, summary)
+      return { value: instantiate(summary.value, arg.value), signed: summary.signed }
+    }
+    if (previous) {
+      stats.reused.push(label)
+      return apply(previous)
+    }
     function lower(n) {
-      if (!n || --budget < 0) reject(n)
+      if (!n) reject(n)
       if (ts.isParenthesizedExpression(n)) return lower(n.expression)
-      if (ts.isIdentifier(n) && symbol(n) === param) return arg
+      if (ts.isIdentifier(n) && symbol(n) === param) return { value: "x", signed: arg.signed }
       if (ts.isNumericLiteral(n)) {
         const v = Number(n.text)
         if (v === (v | 0)) return { value: v, signed: true }
@@ -232,8 +308,9 @@ function lowerKernel(ts, program, source, name) {
         const v = -Number(n.operand.text)
         if (v === (v | 0)) return { value: v, signed: true }
       }
-      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.arguments.length === 1)
-        return call(symbol(n.expression)?.valueDeclaration, lower(n.arguments[0]), depth + 1)
+      if (ts.isCallExpression(n)) {
+        return call(calls.get(n), lower(n.arguments[0]))
+      }
       if (!ts.isBinaryExpression(n)) reject(n)
       const op = ops.get(n.operatorToken.getText())
       if (!op) reject(n)
@@ -244,9 +321,19 @@ function lowerKernel(ts, program, source, name) {
       if ((op === "add" || op === "sub") && (!a.signed || !b.signed)) reject(n)
       return { value: [op, a.value, b.value], signed: !["add", "sub", "ushr"].includes(op) }
     }
-    return lower(decl.body.statements[0].expression)
+    const summary = lower(expression)
+    // Bound expanded trees before persisting them or handing them to callers.
+    let remaining = 2048
+    function checkSize(v, d) {
+      if (--remaining < 0 || d > 64) reject(decl)
+      if (Array.isArray(v)) { checkSize(v[1], d+1); checkSize(v[2], d+1) }
+    }
+    checkSize(summary.value, 1)
+    stats.lowered.push(label)
+    file?.write(summary)
+    return apply(summary)
   }
-  const result = call(fn, { value: "x", signed: true }, 0)
+  const result = call(resolveBody(fn, 0), { value: "x", signed: true })
   if (!result.signed) throw Error("kernel must return a signed int32, for example (x + 1) | 0")
   return result.value
 }
