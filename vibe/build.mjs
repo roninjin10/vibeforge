@@ -40,8 +40,22 @@ const { values: o, positionals } = parseArgs({
     "allow-tested": { type: "boolean" },
     incremental: { type: "string" },
     bench: { type: "boolean" },
+    "backend-samples": { type: "string" },
   },
 })
+const runs = Number(o["backend-samples"] ?? 1)
+if (![1, 3, 5, 7].includes(runs)) throw Error("--backend-samples must be 1, 3, 5 or 7")
+function timeBackend(output, emit) {
+  const times = []
+  for (let i = 0; i < runs; i++) {
+    if (i) rmSync(output, { force: true })
+    const start = performance.now()
+    emit()
+    times.push(performance.now() - start)
+  }
+  const median = [...times].sort((a,b) => a-b)[runs >> 1]
+  return { median, times: runs > 1 ? times : undefined }
+}
 const rounds = Number(o.rounds ?? (o.agent ? 1 : 0))
 if (positionals.length !== 1 || !o.out || !Number.isInteger(rounds) || rounds < 0 || (rounds && !o.agent))
   throw Error(
@@ -212,10 +226,9 @@ async function buildOnce(ensure = false) {
     const assembly = expr !== undefined ? emitAssembly(expr) + (o.map ? emitBlocks(expr, { ssse3: o.ssse3 }) : "") : undefined
     const js = assembly ? null : (prebuilt ?? bundle(modules, flags))
     const source = assembly ?? read(js)
-    const key = { state, source: digest(source), flags, kind: assembly ? "x86" : "aot" }
+    const key = { state, source: digest(source), flags, runs, trial: runs > 1 ? o.trial : null, kind: assembly ? "x86" : "aot" }
     let built
-    function build() {
-      const t = performance.now()
+    function emit() {
       if (assembly) {
         put(join(temp, "program.S"), assembly)
         cmd("clang", [
@@ -236,13 +249,15 @@ async function buildOnce(ensure = false) {
           { cwd: temp },
         )
       }
-      const compileMs = performance.now() - t
+    }
+    function build() {
+      const {median: compileMs, times: backendSamplesMs} = timeBackend(staged, emit)
       if (!/x86[-_]64/.test(cmd("file", ["-b", staged]))) throw Error("wrong target architecture")
       const id = fileHash(staged),
         path = join(blobDir, id)
       renameSync(staged, path)
       built = id
-      return { id, compileMs, bytes: statSync(path).size, backend: key.kind }
+      return { id, compileMs, backendSamplesMs, bytes: statSync(path).size, backend: key.kind }
     }
     const receipt = await cache(key.kind, key, build)
     let path = join(blobDir, receipt.id)
@@ -270,7 +285,7 @@ async function buildOnce(ensure = false) {
   }
   async function transform(cache, passes) {
     if (!Array.isArray(passes) || passes.length > 32) throw Error("expected up to 32 passes")
-    let expr = info.expr, nativeMs = 0
+    let expr = info.expr, nativeMs = 0, nativeSamplesMs
     const modules = passes.length ? structuredClone(info.modules) : info.modules,
       flags = [],
       evidence = []
@@ -299,13 +314,14 @@ async function buildOnce(ensure = false) {
           evidence.push("Z3 byte intervals, digit and sum bounds only")
           const flags = [...platformFlags, "-O3", "-std=c++17", "-fPIC",
             ...(process.platform === "darwin" ? ["-dynamiclib", "-Wl,-install_name,@rpath/projection.dylib"] : ["-shared"])]
-          const library = await cache("native-island", [cmd("clang++", ["--version"]), flags], () => {
+          const library = await cache("native-island", [cmd("clang++", ["--version"]), flags, runs, runs > 1 ? o.trial : null], () => {
             const lib = join(temp, "projection")
-            const started = performance.now()
-            cmd("clang++", [...flags, join(here, "reduce.cc"), "-o", lib])
-            return { image: readFileSync(lib).toString("base64"), ms: performance.now() - started }
+            const { median, times } = timeBackend(lib, () =>
+              cmd("clang++", [...flags, join(here, "reduce.cc"), "-o", lib]))
+            return { image: readFileSync(lib).toString("base64"), ms: median, times }
           })
           nativeMs += library.ms
+          nativeSamplesMs = library.times
           island = read(join(here, "island.js")).replace("__IR_IMAGE__", library.image)
         }
         const m = modules[0]
@@ -355,7 +371,7 @@ async function buildOnce(ensure = false) {
         expr = folded
       }
     }
-    return { expr, modules, flags, evidence, optimization, nativeMs }
+    return { expr, modules, flags, evidence, optimization, nativeMs, nativeSamplesMs }
   }
   let completed
   async function main(cache, stats) {
@@ -381,7 +397,7 @@ async function buildOnce(ensure = false) {
       control.runtimeMs = await runtime(cache, control)
     }
     async function evaluate(chain) {
-      const { expr, modules, flags, evidence, optimization, nativeMs } = await transform(cache, chain)
+      const { expr, modules, flags, evidence, optimization, nativeMs, nativeSamplesMs } = await transform(cache, chain)
       const result = !chain.length && !o.kernel ? control : await compile(cache, expr, modules, flags)
       if (result.id !== control?.id) verify(result.path)
       if (o.map) {
@@ -395,6 +411,7 @@ async function buildOnce(ensure = false) {
       return {
         ...result,
         nativeMs,
+        nativeSamplesMs,
         chain,
         evidence,
         optimization,

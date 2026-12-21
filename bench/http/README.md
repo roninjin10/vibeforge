@@ -181,3 +181,8 @@ The suite exercises upstream positive and negative requests plus duplicate
 keys, escaped values, non-integers, query edge cases, response MIME types
 and concurrent payloads exceeding the native scheduling slice. The Go
 client verifies timed bodies byte for byte.
+
+Use `python3 bench/http/summary.py` from the repository root for text
+bars and paired p99 medians. Pass a path to report on a different comparison.
+For automated selection, [the offline tuner](../../vibe/README.md#profile-guided-search-outside-ordinary-builds)
+uses `profile.py` to check each executable before sampling all six routes.

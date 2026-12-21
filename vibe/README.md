@@ -318,3 +318,64 @@ SIMD and JS comparisons with address and undefined behavior sanitizers.
 Z3 proves the [local range and arithmetic lemmas](reduce.smt2) for decode.
 The correspondence to C++, the JS rewrite and application equivalence
 remain test-based. Treat compiler caches and the test suite as trusted.
+
+### Profile-guided search outside ordinary builds
+
+`tune.mjs` runs one search cycle unless given `--watch` (repeat after
+60 seconds until stopped). It starts at the empty chain, builds and checks
+the unchanged control and each candidate, and publishes only pass JSON.
+Use a dedicated state directory per project and one writer. After preparing
+the hot fixture or HTTP benchmark, run either example.
+
+```sh
+node vibe/tune.mjs build/vibe-test/hot/index.vibe --state build/tune-hot \
+  --family effects --cases vibe/fixtures/cases.json --runner vibe/fixtures/hot/run.mjs \
+  --pairs 5 --incremental pinned
+
+(cd build/http && GOMAXPROCS=4 node ../../vibe/tune.mjs ts/app.ts \
+  --state ../tune-http --family http --test ../../bench/http/verify.py \
+  --runner ../../bench/http/profile.py --epochs 2 --pairs 5 --incremental http1)
+```
+
+* The runner receives the executable path and prints a nonempty JSON
+  object of positive rates. Every rate uses higher-is-better units. A
+  sample pair alternates which executable goes first. Use an idle host
+  and a representative input distribution. Keep suites and runners trusted.
+* Smithers persists proposals and build steps. The tuner takes fresh
+  measurements per cycle. Compile cost sums median backend times from
+  three emits per artifact, including separate C++ compilation for decode.
+  Wall times include verification and can reuse the control across candidates.
+  For standalone measurements use `--backend-samples 3 --trial NAME` with
+  a new trial name to force new samples.
+* The default proposer searches combinations of registered passes. It tries
+  a joint server profile first, then uses the measured ratios to narrow the
+  features. Up to seven distinct HTTP combinations are possible. The
+  Effect family currently has one candidate. Optional `--agent fable` sends
+  option lists and score history to the Claude CLI for selection. An
+  executable agent may also return a zero-based JSON index. Neither can
+  insert arbitrary code into this search. New compiler rules still require
+  implementation, review and tests.
+* The initial policy requires wins in at least two thirds of pairs, no
+  median rate loss over 5%, at most 50% extra backend time and at most 10%
+  size growth. The geometric mean of per-metric median ratios must exceed
+  or equal 1.05 after dividing by the growth factors for compile time and
+  bytes raised to 0.15 and 0.1 respectively. Shrinking either cost adds
+  no bonus. These thresholds are engineering choices, not confidence bounds.
+* Inspect `history.json` and supply `--passes STATE/passes.json` to the
+  builder with the same verification options. Every build rematches the
+  program. A completed cycle can demote a previous winner to `[]` on
+  regression. Failed search or profiling leaves the last selection intact.
+  An explicit pass file can go stale after a project edit. Revalidate it
+  before deployment. No tuning or model invocation runs on normal builds.
+
+The [five-pair Effect trial](measurements/tune-effects.json) selected the
+specialization with a 2.24x median process-rate ratio. Backend medians
+were 823 ms and 323 ms. The CLI compared original and transformed behavior
+and the benchmark adapter checked the expected result on every run.
+
+The [two-epoch HTTP smoke run](measurements/tune-http.json) used three
+one-second pairs per route. It selected all three features and rejected the
+JSON-only variant. Backend cost rose from 459 ms to 544 ms (460 ms AOT plus
+83 ms native, rounded independently). Other builds were running during
+these tuner checks. For throughput, prefer the six paired rounds in the
+[server benchmark](../bench/http/README.md#paired-comparison-with-compiler-specialization).

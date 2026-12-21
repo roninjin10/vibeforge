@@ -1,0 +1,106 @@
+{
+  "baseline": {
+    "id": "7f1256c603c35979db011a398ede127fcfb9f46c1f33cafe758eb9e38334d8d6",
+    "compileMs": 823.2970420000001,
+    "backendSamplesMs": [
+      757.9113339999999,
+      823.2970420000001,
+      987.0515
+    ],
+    "bytes": 67064370,
+    "backend": "aot",
+    "runtimeMs": null,
+    "nativeMs": 0,
+    "chain": [],
+    "evidence": [],
+    "cost": null,
+    "controlId": "7f1256c603c35979db011a398ede127fcfb9f46c1f33cafe758eb9e38334d8d6",
+    "wallMs": 6912.423833
+  },
+  "history": [
+    {
+      "chain": [
+        {
+          "kind": "effects"
+        }
+      ],
+      "candidate": {
+        "id": "7cf448028c7dc3e6b56ec3167f7deb7cf18eb7e13fe591a6a4b8f96c0b171548",
+        "compileMs": 323.30875000000015,
+        "backendSamplesMs": [
+          323.30875000000015,
+          328.78041600000006,
+          296.37254200000007
+        ],
+        "bytes": 58461634,
+        "backend": "aot",
+        "nativeMs": 0,
+        "chain": [
+          {
+            "kind": "effects"
+          }
+        ],
+        "evidence": [
+          "1 closed synchronous calls, differential tests only"
+        ],
+        "cost": null,
+        "runtimeMs": null,
+        "controlId": "7f1256c603c35979db011a398ede127fcfb9f46c1f33cafe758eb9e38334d8d6",
+        "wallMs": 5695.318083
+      },
+      "samples": [
+        [
+          {
+            "processesPerSecond": 0.4014342039805614
+          },
+          {
+            "processesPerSecond": 0.5345949060322487
+          }
+        ],
+        [
+          {
+            "processesPerSecond": 2.176753076878023
+          },
+          {
+            "processesPerSecond": 4.612416688454186
+          }
+        ],
+        [
+          {
+            "processesPerSecond": 2.1236553184416054
+          },
+          {
+            "processesPerSecond": 4.749040876581004
+          }
+        ],
+        [
+          {
+            "processesPerSecond": 1.9175187295367675
+          },
+          {
+            "processesPerSecond": 4.514845942169338
+          }
+        ],
+        [
+          {
+            "processesPerSecond": 2.140865755407158
+          },
+          {
+            "processesPerSecond": 5.24859191956915
+          }
+        ]
+      ],
+      "result": {
+        "ratios": {
+          "processesPerSecond": 2.236257850010225
+        },
+        "throughput": 2.236257850010225,
+        "compile": 0.39270000195142213,
+        "size": 0.8717241957241975,
+        "wins": 5,
+        "utility": 2.236257850010225,
+        "accepted": true
+      }
+    }
+  ]
+}
