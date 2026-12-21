@@ -11,6 +11,8 @@ The default chain is empty. [Guillotine measurements](BENCHMARK.md) explain why.
 The [VibeLang compiler](vibe/README.md) runs whole-project Fable searches
 with Smithers. It emits x86-64 assembly directly for pure int32 kernels
 and uses Bun AOT for general VibeLang, Effect and Smithers applications.
+The [Hono HTTP benchmark](bench/http/README.md) compares the general
+backend with TypeScript on Bun and Node, direct Bun AOT, Rust and Go.
 
 ## Build and test
 

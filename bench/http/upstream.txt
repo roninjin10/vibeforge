@@ -1,0 +1,14 @@
+a81d0473dac7fc6b05d6a24a3003ee1797d0a454 deserialization.json
+e272d4de440f4fc0d908e5432fc013d3f4555d0e go/laravel/bootstrap/app.go
+17bf4710e517a08733afb90e9b049a8085a1778b go/laravel/go.mod
+1d38668762112ea14bb4269cb7feb589a1e7119b go/laravel/handlers/deserialization/deserialization.go
+a9b44a545cd5231dda8cdf2199491608680111dd go/laravel/handlers/serialization/serialization.go
+29ce585513ccf254a7a9d9f3d98b18504a370241 go/laravel/handlers/upload/upload.go
+b252d2bb34f806b98a4aa86d8e1821262fda1abc go/laravel/handlers/user/user.go
+925a77265713e468bd54594f663baaa4099cc924 go/laravel/handlers/welcome/welcome.go
+7e99d42cc9d08371bb37c42baadd0b0beeeb0b5a go/laravel/main.go
+f59c3b7f3498a86db2a80dd21457a5c164d7b5de go/laravel/routes/bare.go
+b894f673c44690b32a47f6fed7af739016444ba0 javascript/hono/app.ts
+51922f8b259751979c98c38002c681d33e0e1621 rust/axum/Cargo.toml
+35ff3a3850a780c0959314e27c06345b8b78c4cc rust/laravel/src/routes/web.rs
+784e7789c24c0f11078acf4255f5c15c41e5078a upload.bin

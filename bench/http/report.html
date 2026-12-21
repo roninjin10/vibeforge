@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IRForge · HTTP benchmark</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f7fa;color:#182539;font:16px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:1030px;padding:40px 24px;margin:auto}
+header{font-size:12px;font-weight:700;letter-spacing:.14em;color:#00695e}
+h1{font-size:clamp(26px,5vw,42px);letter-spacing:-.04em;line-height:1.1;margin:14px 0}
+h2{font-size:19px;letter-spacing:-.02em;margin:0}
+p{margin:6px 0 16px;color:#485970;max-width:81ch}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:24px 0 12px}
+button,select{font:inherit;font-size:14px;color:#203148;background:white;border:1px solid #d3dae2;border-radius:8px;padding:9px 12px;cursor:pointer}
+button[aria-pressed=true]{background:#17364c;color:white;border-color:#17364c}
+section{background:#fff;border:1px solid #dde4eb;border-radius:14px;padding:24px}
+.hrow{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+small,footer{color:#506176;font-size:13px}
+.bars{margin:12px 0 20px}
+.row{display:grid;grid-template-columns:155px 1fr 90px;align-items:center;gap:12px;font-size:14px;padding:9px 0}
+.row strong{text-align:right}
+.track{background:#f0f3f7;border-radius:3px}
+.bar{height:22px;border-radius:3px;background:#7390ac}
+.vibe{color:#00695e;font-weight:700}
+.vibe .bar{background:#008375}
+.wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+th,td{padding:9px;white-space:nowrap;border-top:1px solid #e9edf2}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+th{font-size:12px;color:#506176;font-weight:600}
+table,.bars{font-variant-numeric:tabular-nums}
+footer{margin:20px 2px}
+a{color:#005f83}
+@media(max-width:600px){main{padding:22px 10px}section{padding:14px}.row{grid-template-columns:112px 1fr 69px;gap:6px;font-size:12px}}
+</style>
+<main>
+<header>IRFORGE &nbsp; / &nbsp; SERVER PERFORMANCE</header>
+<h1>VibeLang on a TypeScript HTTP server</h1>
+<p id="desc"></p>
+<nav aria-label="Workload"></nav>
+<section>
+<div class="hrow"><h2 id="title"></h2>
+<select aria-label="Measure" id="metric"><option value="rps">Requests per second</option><option value="p50ms">p50 latency (ms)</option><option value="p99ms">p99 latency (ms)</option></select></div>
+<small id="unit"></small>
+<div class="bars" aria-live="polite"></div>
+<div class="wrap"><table></table></div>
+</section>
+<!--PAIRED-->
+<footer>
+<p>One server at a time on Apple M4. All six servers used x86-64 under Rosetta. The ARM64 load client ran on the same computer. Each bar shows the median of the selected measure across runs. Latencies include the local HTTP round trip. Short trials and host load make small differences uncertain.</p>
+<p>IRForge compiled the Hono app through VibeLang and Bun AOT with an empty transform chain. Bun TS ran the same source. Node used the Hono Node adapter. Rust used Axum with the upstream Rust v2 handlers. Go used Laravel Go. No database, TLS or external services were involved.</p>
+<a href="https://github.com/the-benchmarker/web-frameworks/blob/96306d3335c64b9a0d7116263bce26be0a2442ed/SCENARIO.md">Upstream workload definitions</a>
+</footer>
+</main>
+<script>
+const data=/*SAMPLES*/[]
+const labels={irforge:"IRForge / Hono","bun-ts":"Bun TS / Hono","bun-aot":"Bun AOT / Hono","node-ts":"Node TS / Hono",rust:"Rust / Axum",go:"Go / Laravel"}
+const routes={id:["Route + JSON","GET /user/{id}"],encode:["Serialize","Encode 100 JSON records"],decode:["Deserialize","Parse and check 100 JSON records"],upload:["Upload","Hash a 256 KiB multipart upload"],root:["Empty GET","GET /"],post:["Empty POST","POST /user"]}
+const metric=document.querySelector("#metric")
+let route="id"
+const num=n=>n.toLocaleString("en-US")
+function middle(x){let a=[...x].sort((a,b)=>a-b);return (a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2}
+function render(){
+ const m=metric.value, speed=m==="rps"
+ const fmt=x=>speed?num(Math.round(x)):x.toFixed(3)
+ const rows=Object.keys(labels).map(s=>{
+   const a=data.filter(x=>x.route===route&&x.server===s).sort((a,b)=>a.round-b.round).map(x=>x[m])
+   return {s,a,v:middle(a)}
+ }).sort((a,b)=>speed?b.v-a.v:a.v-b.v)
+ const max=Math.max(...rows.map(x=>x.v))
+ document.querySelector("#title").textContent=routes[route][1]
+ document.querySelector("#unit").textContent=speed?"Median throughput · higher is better":"Median of per-run latency percentiles · lower is better"
+ document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",b.value===route))
+ document.querySelector(".bars").innerHTML=rows.map(({s,v})=>'<div class="row '+(s==="irforge"?"vibe":"")+'"><span>'+labels[s]+'</span><div class="track"><div class="bar" style="width:'+v/max*100+'%"></div></div><strong>'+fmt(v)+'</strong></div>').join("")
+ document.querySelector("table").innerHTML="<thead><tr><th>Server</th>"+rows[0].a.map((_,i)=>"<th>Run "+(i+1)+"</th>").join("")+"<th>Median</th></tr></thead><tbody>"+rows.map(({s,a,v})=>'<tr class="'+(s==="irforge"?"vibe":"")+'"><td>'+labels[s]+'</td>'+a.map(n=>"<td>"+fmt(n)+"</td>").join("")+"<td>"+fmt(v)+"</td></tr>").join("")+"</tbody>"
+}
+for(const [key,[name]] of Object.entries(routes)){
+ const b=document.createElement("button"); b.textContent=name;b.value=key
+ b.onclick=()=>{route=key;render()};document.querySelector("nav").append(b)
+}
+metric.onchange=render
+document.querySelector("#desc").textContent=num(data.reduce((n,x)=>n+x.requests,0))+" verified requests across six servers and six workloads. "+data[0].connections+" concurrent keep-alive connections."
+render()
+</script>
+</html>
