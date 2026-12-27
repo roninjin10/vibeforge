@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -63,4 +63,24 @@ test("assembled SysV code agrees with the JavaScript oracle, including register 
   )
   const values = execFileSync(join(dir, "all"), { encoding: "utf8" }).trim().split("\n").map(Number)
   assert.deepEqual(values, expected)
+})
+
+test("the native driver accepts int32 endpoints and rejects invalid decimal arguments", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "irforge-driver-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, "kernel.S"), emitAssembly("x"))
+  const exe = join(dir, "kernel")
+  execFileSync(
+    "clang",
+    [...(process.platform === "darwin" ? ["-arch", "x86_64"] : ["-m64"]),
+      join(import.meta.dirname, "driver.c"), "kernel.S", "-o", exe],
+    { cwd: dir },
+  )
+  const values = ["-2147483648", "0", "2147483647"]
+  assert.equal(execFileSync(exe, values, { encoding: "utf8" }), values.join("\n") + "\n")
+  for (const arg of ["", "1x", "2147483648", "-2147483649", "99999999999999999999"]) {
+    const result = spawnSync(exe, [arg], { encoding: "utf8" })
+    assert.equal(result.status, 2, JSON.stringify(arg) + ": " + result.stderr)
+    assert.equal(result.stdout, "")
+  }
 })
