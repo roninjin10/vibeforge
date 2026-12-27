@@ -24,3 +24,18 @@ test("replay survives corruption via Smithers and invalidates on version or inpu
   await run("one", 2, 0, 2)
   await run("two", 2, 0, 3)
 })
+
+test("a result the caller declines to retain is computed again", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "irforge-retain-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const answers = [{ ok: false }, { ok: true }]
+  const seen = []
+  const run = () => workflow(dir, "one", async (get, stats) => {
+    const result = await get("proof", 1, () => answers.shift(), (r) => r.ok)
+    seen.push([result.ok, stats.executed.length, stats.replayed])
+  })
+  await run()
+  await run()
+  await run()
+  assert.deepEqual(seen, [[false, 1, 0], [true, 1, 0], [true, 0, 1]])
+})

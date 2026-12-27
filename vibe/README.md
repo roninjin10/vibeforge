@@ -163,6 +163,8 @@ Use fresh trials and realistic held-out workloads before drawing conclusions.
 
 Smithers persists proofs, edits, proposals, backend receipts and timed runs
 under `.irforge/vibe` beside the project config, or `--state DIR`.
+An inconclusive solver run, such as a timeout, is not kept. The next build
+tries that proof again.
 Artifacts are content-addressed and checked on reuse. Restart with the same
 command or increase the round count. Use `--trial ID` for fresh agent and
 benchmark samples. By default the frontend checks the current program and rebundles

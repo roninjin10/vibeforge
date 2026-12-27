@@ -123,7 +123,7 @@ async function buildOnce(ensure = false) {
   const info = await project(entry, config, o.kernel, o.incremental && { state, id: o.incremental, frontend, session })
   frontend.kind = info.vibelang ? "vibelang" : "typescript"
   const checkedAt = performance.now()
-  const { emitAssembly, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
+  const { emitAssembly, evaluate, prove, cost, validate, simplify, propose } = o.kernel ? await import("./native.mjs") : {}
   const { emitBlocks } = o.map ? await import("./vector.mjs") : {}
   if (o.kernel) validate(info.expr)
   if (o.check) return {
@@ -304,7 +304,21 @@ async function buildOnce(ensure = false) {
       if (!/x86[-_]64/.test(cmd("file", ["-b", staged]))) throw Error("wrong target architecture")
       const id = fileHash(staged),
         path = join(blobDir, id)
-      renameSync(staged, path)
+      try {
+        renameSync(staged, path)
+      } catch (error) {
+        if (error.code !== "EXDEV") throw error
+        // Publish atomically even when --state lives on another filesystem.
+        const dir = mkdtempSync(join(blobDir, "incoming-"))
+        try {
+          const incoming = join(dir, id)
+          copyFileSync(staged, incoming)
+          renameSync(incoming, path)
+        } finally {
+          rmSync(dir, { recursive: true, force: true })
+        }
+        rmSync(staged)
+      }
       built = id
       return { id, compileMs, backendSamplesMs, bytes: statSync(path).size, backend: key.kind }
     }
@@ -328,7 +342,11 @@ async function buildOnce(ensure = false) {
       proofHits++
       return { ok: true }
     }
-    const result = await cache("proof", [lhs, rhs], () => prove(lhs, rhs))
+    // Timeouts, spawn failures and unknown verdicts say nothing about the
+    // obligation. Keep only proofs and counterexamples the oracle confirms.
+    const conclusive = ({ ok, counterexample: x }) =>
+      ok || (x !== undefined && evaluate(lhs, x) !== evaluate(rhs, x))
+    const result = await cache("proof", [lhs, rhs], () => prove(lhs, rhs), conclusive)
     if (result.ok) receipt.write({ proved: true })
     return result
   }

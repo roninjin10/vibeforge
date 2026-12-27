@@ -6,7 +6,7 @@ following suites run locally without an agent or private repositories.
 | What you want to test | Command | Additional tools |
 | --- | --- | --- |
 | TypeScript projects, CLI errors, Effect and HTTP rewrites | `node --test vibe/vanilla.test.mjs vibe/cli.test.mjs vibe/specializations.test.mjs` | None |
-| All the above, caching, native execution and proofs | `npm test` | Clang, Clang++, Z3 and x86-64 execution |
+| All the above, caching, native execution and proofs | `npm test` | Clang, Clang++, Z3, `file` and x86-64 execution |
 | A real TypeScript application, from source to executable | `npm run test:vanilla` | x64 Bun 1.5+ and `file` |
 | Native reductions with sanitizers | `SANITIZE=1 node --test vibe/reduce.test.mjs` | Clang++ with sanitizer runtimes and x86-64 execution |
 

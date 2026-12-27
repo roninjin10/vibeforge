@@ -37,11 +37,20 @@ export async function workflow(state, version, body, session) {
   const current = {}
   const stats = { calls: 0, executed: [], replayed: 0 }
   let store
-  async function cached(kind, input, compute) {
+  async function cached(kind, input, compute, retain) {
     const key = digest(JSON.stringify([version, kind, input]))
     stats.calls++
     let value = current[key] ?? previous[key]
     if (value === undefined) {
+      if (retain) {
+        // A durable receipt cannot be withdrawn, so decide before storing it.
+        const result = await compute()
+        if (!retain(result)) {
+          stats.executed.push(kind)
+          return result
+        }
+        compute = () => result
+      }
       store ??= session?.stores.get(version) ?? (await import("./flow.mjs")).openStore(state, version)
       session?.stores.set(version, store)
       value = await store.get(kind, key, compute, stats)
