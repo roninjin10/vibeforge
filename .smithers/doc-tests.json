@@ -1,0 +1,10 @@
+{
+  "README.md": [
+    "vibe/cache.test.mjs",
+    "vibe/machine.test.mjs",
+    "vibe/reduce.test.mjs",
+    "vibe/state.test.mjs",
+    "vibe/tuning.test.mjs",
+    "vibe/vector.test.mjs"
+  ]
+}
