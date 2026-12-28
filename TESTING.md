@@ -83,3 +83,9 @@ after checking correctness with the same inputs.
 node vibe/build.mjs build/http/ts/app.ts --out build/http/test-server \
   --passes bench/http/full.json --test bench/http/verify.py
 ```
+
+## Check proof and cache behavior
+
+The [instruction search tests](vibe/vector.test.mjs) ask Z3 to prove the proposed rewrites. One candidate agrees on the sampled inputs but fails for `613`. The test checks that the solver finds that counterexample. Run `z3 --version` before starting the tests.
+
+The [cache history tests](vibe/history.test.mjs) compare a sequence of builds with a model of the saved results. When changing these tests, update the linked guides in the same change.

@@ -17,8 +17,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "26.15.1"
+      - run: sudo apt-get update && sudo apt-get install -y z3 clang file
+      - run: z3 --version
       - run: npm ci --ignore-scripts
-      - run: node --test --test-concurrency=1 vibe/cache.test.mjs vibe/machine.test.mjs vibe/reduce.test.mjs vibe/state.test.mjs vibe/tuning.test.mjs vibe/vector.test.mjs
+      - run: node --test --test-concurrency=1 vibe/cache.test.mjs vibe/history.test.mjs vibe/machine.test.mjs vibe/reduce.test.mjs vibe/state.test.mjs vibe/tuning.test.mjs vibe/vector.test.mjs
       - uses: smithersai/action/docs/native@2c1ef951d3fdb397325333f7c3a26429e5a315af
         with:
           base: ${{ github.event.pull_request.base.sha || github.event.before }}

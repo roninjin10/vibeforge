@@ -395,3 +395,9 @@ JSON-only variant. Backend cost rose from 459 ms to 544 ms (460 ms AOT plus
 83 ms native, rounded independently). Other builds were running during
 these tuner checks. For throughput, prefer the six paired rounds in the
 [server benchmark](../bench/http/README.md#paired-comparison-with-compiler-specialization).
+
+## Check proof and cache behavior
+
+The [instruction search tests](vector.test.mjs) ask Z3 to prove the proposed rewrites. One candidate agrees on the sampled inputs but fails for `613`. The test checks that the solver finds that counterexample. Run `z3 --version` before starting the tests.
+
+The [cache history tests](history.test.mjs) compare a sequence of builds with a model of the saved results. When changing these tests, update the linked guides in the same change.
