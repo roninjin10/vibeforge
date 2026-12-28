@@ -20,7 +20,8 @@ test("instruction search produces provable candidates and samples cannot authori
     [["add", ["add", ["shl", "x", 2], "x"], 12], ["add", ["mul", "x", 5], 12]],
   ]) {
     assert.deepEqual(propose(source, { packed: true }), expected)
-    assert.equal((await prove(source, expected)).ok, true)
+    const proof = await prove(source, expected)
+    assert.equal(proof.ok, true, proof.reason)
   }
   const simple = ["or", ["shl", "x", 11], ["ushr", "x", 21]]
   assert.deepEqual(propose(simple), simple)

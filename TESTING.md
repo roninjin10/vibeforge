@@ -86,6 +86,6 @@ node vibe/build.mjs build/http/ts/app.ts --out build/http/test-server \
 
 ## Check proof and cache behavior
 
-The [instruction search tests](vibe/vector.test.mjs) ask Z3 to prove the proposed rewrites. One candidate agrees on the sampled inputs but fails for `613`. The test checks that the solver finds that counterexample. Run `z3 --version` before starting the tests.
+The [instruction search tests](vibe/vector.test.mjs) ask Z3 to prove the proposed rewrites. One candidate agrees on the sampled inputs but fails for `613`. The test checks that the solver finds that counterexample. Run `z3 --version` before starting the tests. If the assertion reports `spawn z3 ENOENT`, install Z3 on your PATH or set `VIBE_Z3` to the executable path. Rerun `node --test vibe/vector.test.mjs` from the repository root.
 
 The [cache history tests](vibe/history.test.mjs) compare a sequence of builds with a model of the saved results. When changing these tests, update the linked guides in the same change.

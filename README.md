@@ -25,7 +25,7 @@ Checking needs Node 22.19+. Building apps needs x64 Bun 1.5+ on macOS or Linux. 
 
 The [replay tests](vibe/cache.test.mjs) check that an unchanged input can reuse a recorded result. Changing the input or the version invalidates it. The [state tests](vibe/state.test.mjs) check that an inconclusive proof is retried on the next build.
 
-Run `npm ci --ignore-scripts` first. These tests also need Clang, Clang++, Z3, `file` and x86-64 execution. See [Testing](TESTING.md) for smaller test groups.
+Run `npm ci --ignore-scripts` first. These tests also need Clang, Clang++, Z3, `file` and x86-64 execution. See [Testing](TESTING.md) for smaller test groups and [how to diagnose a failed proof](TESTING.md#check-proof-and-cache-behavior).
 
 ```sh
 node --test --test-concurrency=1 vibe/cache.test.mjs vibe/history.test.mjs vibe/machine.test.mjs vibe/reduce.test.mjs vibe/state.test.mjs vibe/tuning.test.mjs vibe/vector.test.mjs
